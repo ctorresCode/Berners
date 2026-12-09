@@ -28,5 +28,10 @@ if ($abierto) {
 Copy-Item 'target\release\berners.exe' $dist -Force
 if (-not (Test-Path "$dist\WebView2Loader.dll")) { Copy-Item $dll.FullName $dist -Force }
 
+# Zip para subir a GitHub Releases (la pagina de descarga apunta a este nombre).
+$zip = 'dist\Berners-windows.zip'
+Compress-Archive -Path "$dist\berners.exe", "$dist\WebView2Loader.dll" -DestinationPath $zip -Force
+
 Write-Host "Listo: $((Resolve-Path $dist).Path)\berners.exe"
+Write-Host "Para descargar: $((Resolve-Path $zip).Path)"
 if ($abierto) { Write-Host 'Berners estaba abierto: cierralo y vuelve a abrirlo para usar la version nueva.' }

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Berners, el navegador que gasta poca memoria</title>
+    <meta name="description" content="Navegador para Windows. Con las mismas 8 webs abiertas usa la mitad de memoria que Chrome." />
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      body {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 48px 20px;
+        background: #fff;
+        color: #111;
+        font: 16px/1.5 system-ui, "Segoe UI", sans-serif;
+        text-align: center;
+      }
+      img {
+        width: 320px;
+        max-width: 80vw;
+        height: auto;
+      }
+      .frase {
+        margin: 28px 0 36px;
+        font-size: 19px;
+        color: #444;
+      }
+      .boton {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 14px 30px;
+        border-radius: 999px;
+        background: #111;
+        color: #fff;
+        font-size: 17px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .boton:hover {
+        background: #333;
+      }
+      .boton svg {
+        width: 20px;
+        height: 20px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .nota {
+        margin-top: 12px;
+        font-size: 13px;
+        color: #888;
+      }
+      ul {
+        list-style: none;
+        padding: 0;
+        margin: 48px 0 0;
+        color: #444;
+      }
+      li + li {
+        margin-top: 6px;
+      }
+      details {
+        margin-top: 40px;
+        max-width: 440px;
+        font-size: 14px;
+        color: #555;
+        text-align: left;
+      }
+      summary {
+        cursor: pointer;
+        text-align: center;
+        color: #888;
+      }
+      ol {
+        margin-top: 12px;
+        padding-left: 20px;
+      }
+      li b {
+        font-weight: 600;
+      }
+      footer {
+        margin-top: 56px;
+        font-size: 13px;
+      }
+      footer a {
+        color: #888;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #1b1b1d;
+          color: #ececea;
+        }
+        img {
+          filter: invert(1);
+          mix-blend-mode: screen;
+        }
+        .frase,
+        ul {
+          color: #c4c4c2;
+        }
+        details {
+          color: #b0b0ae;
+        }
+        .boton {
+          background: #ececea;
+          color: #111;
+        }
+        .boton:hover {
+          background: #fff;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <img src="logo.png" alt="Berners" width="387" height="65" />
+    <p class="frase">Un navegador para Windows que gasta poca memoria.</p>
+
+    <a class="boton" href="https://github.com/ctorresCode/Berners/releases/latest/download/Berners-windows.zip">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
+      Descargar para Windows
+    </a>
+    <p class="nota">Gratis. Windows 10 y 11. Menos de 1 MB.</p>
+
+    <ul>
+      <li>Con las mismas 8 webs abiertas, usa la mitad de memoria que Chrome.</li>
+      <li>Bloquea anuncios y rastreadores.</li>
+      <li>Las pestañas que no usas se duermen solas.</li>
+    </ul>
+
+    <details>
+      <summary>Cómo abrirlo</summary>
+      <ol>
+        <li>Descomprime el archivo <b>Berners-windows.zip</b>.</li>
+        <li>Abre <b>berners.exe</b>.</li>
+        <li>Si Windows dice "Windows protegió su PC", pulsa <b>Más información</b> y luego <b>Ejecutar de todas formas</b>. Sale porque Berners es nuevo y todavía no tiene firma digital.</li>
+      </ol>
+    </details>
+
+    <footer><a href="https://github.com/ctorresCode/Berners">Código en GitHub</a></footer>
+  </body>
+</html>
