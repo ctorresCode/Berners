@@ -4,7 +4,11 @@
 //! y se muestran con el diseno de Berners. Sin clave, sin cupo o sin conexion,
 //! se usa DuckDuckGo (version ligera) como respaldo.
 
-use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use serde_json::Value;
 use wry::{
@@ -12,7 +16,15 @@ use wry::{
     http::{Request, Response, header},
 };
 
-use super::{HTML_BARRA, HTML_INICIO, INICIO, LOGO, codificar, decodificar, direccion, texto_js};
+use super::{HTML_BARRA, HTML_INICIO, INICIO, LOGO, codificar, decodificar, direccion, privacidad, texto_js};
+
+type Borrador = Box<dyn Fn(bool, bool) + Send>;
+static BORRAR_DATOS: OnceLock<Mutex<Borrador>> = OnceLock::new();
+
+/// Berners dice aqui como borrar cookies y cache (eso solo lo puede hacer el motor).
+pub fn al_borrar_datos(f: impl Fn(bool, bool) + Send + 'static) {
+    let _ = BORRAR_DATOS.set(Mutex::new(Box::new(f)));
+}
 
 const API: &str = "https://api.search.brave.com/res/v1/web/search";
 const DUCKDUCKGO: &str = "https://html.duckduckgo.com/html/?q=";
@@ -95,10 +107,42 @@ pub fn servir(req: Request<Vec<u8>>, r: RequestAsyncResponder) {
                 }
                 let cuerpo = String::from_utf8_lossy(req.body()).into_owned();
                 let accion = parametro(&cuerpo, "accion");
-                let aviso = if accion == "borrar_historial" {
-                    let _ = std::fs::remove_file(archivo_historial());
-                    let _ = std::fs::remove_file(archivo_sitios());
-                    "Historial de búsquedas y de sitios visitados borrado."
+                let marcado = |n: &str| !parametro(&cuerpo, n).is_empty();
+                let aviso = if accion == "borrar_datos" {
+                    if marcado("historial") {
+                        let _ = std::fs::remove_file(archivo_historial());
+                        let _ = std::fs::remove_file(archivo_sitios());
+                    }
+                    if marcado("permisos") {
+                        privacidad::borrar_permisos();
+                    }
+                    let (sitios, cache) = (marcado("sitios"), marcado("cache"));
+                    if sitios || cache {
+                        if let Some(f) = BORRAR_DATOS.get().and_then(|m| m.lock().ok()) {
+                            f(sitios, cache);
+                        }
+                    }
+                    if !(marcado("historial") || marcado("permisos") || sitios || cache) {
+                        "Marca primero lo que quieres borrar."
+                    } else if sitios {
+                        "Datos borrados. Las webs que tengas abiertas te pedirán iniciar sesión al recargarlas."
+                    } else {
+                        "Datos borrados."
+                    }
+                } else if accion == "agregar_protegido" {
+                    match privacidad::limpiar_sitio(&parametro(&cuerpo, "sitio")) {
+                        Some(d) => {
+                            privacidad::agregar(&d);
+                            "Sitio protegido. Se aplica la próxima vez que abras Berners."
+                        }
+                        None => "Escribe un sitio válido, por ejemplo mibanco.com",
+                    }
+                } else if accion == "quitar_protegido" {
+                    privacidad::quitar(&parametro(&cuerpo, "sitio"));
+                    "Sitio quitado. Se aplica la próxima vez que abras Berners."
+                } else if accion == "quitar_permiso" {
+                    privacidad::quitar_permiso(&parametro(&cuerpo, "origen"), &parametro(&cuerpo, "tipo"));
+                    "Permiso quitado. La próxima vez que lo pida, Berners te preguntará."
                 } else if accion == "borrar" {
                     let _ = std::fs::remove_file(archivo_clave());
                     "Clave borrada. Berners usará DuckDuckGo."
@@ -381,12 +425,23 @@ button {{ height: 42px; padding: 0 20px; border: 0; border-radius: 10px; backgro
 button.sec {{ background: #eee; color: #111; }}
 h1 {{ font-size: 24px; margin-bottom: 14px; }} h2 {{ font-size: 17px; margin: 26px 0 8px; }}
 ol {{ padding-left: 22px; color: #333; }} li {{ margin: 4px 0; }} .nota {{ color: #777; font-size: 13px; }}
+.filas {{ border: 1px solid #e3e3e3; border-radius: 10px; margin: 12px 0; }}
+.fila {{ display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-top: 1px solid #ececec; }}
+.fila:first-child {{ border-top: 0; }}
+.fila span {{ flex: 1; overflow-wrap: anywhere; }} .fila small {{ color: #777; margin-left: 8px; }}
+.fila button {{ height: 32px; padding: 0 14px; font-size: 13px; }}
+.si {{ color: #1e7d34; }} .no {{ color: #b3261e; }}
+.casillas label {{ display: flex; gap: 10px; align-items: center; margin: 8px 0; cursor: pointer; }}
+.casillas input {{ width: 16px; height: 16px; accent-color: #111; }}
 @media (prefers-color-scheme: dark) {{
   .aj-form input {{ background: #2c2c2f; border-color: #46464a; color: #ececea; }}
   .aj-form input:focus {{ border-color: #d8d8d6; }}
   button {{ background: #ececea; color: #111; }}
   button.sec {{ background: #38383b; color: #e8e8e6; }}
   ol {{ color: #d0d0ce; }} .nota {{ color: #9a9a9a; }}
+  .filas {{ border-color: #3a3a3d; }} .fila {{ border-top-color: #313134; }} .fila small {{ color: #9a9a9a; }}
+  .si {{ color: #7dd37f; }} .no {{ color: #f28b82; }}
+  .casillas input {{ accent-color: #ececea; }}
 }}
 </style></head>
 <body>{cab}<main>
@@ -399,7 +454,6 @@ ol {{ padding-left: 22px; color: #333; }} li {{ margin: 4px 0; }} .nota {{ color
 </form>
 <form method="post" action="/ajustes" style="display:flex;gap:10px">
   <button class="sec" type="submit" name="accion" value="borrar">Borrar clave</button>
-  <button class="sec" type="submit" name="accion" value="borrar_historial">Borrar historial</button>
 </form>
 <h2>Cómo conseguir la clave</h2>
 <ol>
@@ -410,10 +464,80 @@ ol {{ padding-left: 22px; color: #333; }} li {{ margin: 4px 0; }} .nota {{ color
 </ol>
 <p class="nota" style="margin-top:18px">La clave se guarda solo en este PC, en {ruta}.<br>
 Si se acaba el cupo del mes o no hay conexión con la API, Berners usa DuckDuckGo automáticamente.</p>
+
+<h1 style="margin-top:44px">Privacidad y seguridad</h1>
+
+<h2>Sitios protegidos</h2>
+<p>Cada sitio protegido funciona en su propio proceso, separado del resto de webs. Así una página
+maliciosa no puede llegar a los datos de tu banco o tu correo. Cuando escribes una contraseña en un sitio nuevo,
+Berners lo protege solo. Los cambios se aplican la próxima vez que abras Berners.</p>
+{protegidos}
+<form class="aj-form" method="post" action="/ajustes" autocomplete="off">
+  <input name="sitio" placeholder="Añadir un sitio, por ejemplo mibanco.com">
+  <button type="submit" name="accion" value="agregar_protegido">Proteger</button>
+</form>
+<p class="nota">Protegidos siempre: {predeterminados}.</p>
+
+<h2>Permisos de los sitios</h2>
+{permisos}
+
+<h2>Borrar datos de navegación</h2>
+<form method="post" action="/ajustes" class="casillas">
+  <label><input type="checkbox" name="historial" value="1" checked> Historial de búsquedas y sitios visitados</label>
+  <label><input type="checkbox" name="cache" value="1" checked> Caché (imágenes y archivos guardados para abrir más rápido)</label>
+  <label><input type="checkbox" name="sitios" value="1"> Cookies y datos de los sitios (cierra tus sesiones en todas las webs)</label>
+  <label><input type="checkbox" name="permisos" value="1"> Permisos que has dado o bloqueado</label>
+  <button type="submit" name="accion" value="borrar_datos" style="margin-top:12px">Borrar datos</button>
+</form>
 </main></body></html>"#,
         cab = cabecera(""),
+        protegidos = lista_protegidos(),
+        predeterminados = esc(&privacidad::PREDETERMINADOS.join(", ")),
+        permisos = lista_permisos(),
         ruta = esc(&archivo_clave().display().to_string()),
     )
+}
+
+fn lista_protegidos() -> String {
+    let lista = privacidad::aprendidos();
+    if lista.is_empty() {
+        return r#"<p class="nota" style="margin-top:10px">Todavía no has protegido ningún sitio aparte de los de siempre.</p>"#.into();
+    }
+    let filas: String = lista
+        .iter()
+        .map(|d| {
+            format!(
+                r#"<form class="fila" method="post" action="/ajustes"><span>{d}</span><input type="hidden" name="sitio" value="{d}"><button class="sec" type="submit" name="accion" value="quitar_protegido">Quitar</button></form>"#,
+                d = esc(d)
+            )
+        })
+        .collect();
+    format!(r#"<div class="filas">{filas}</div>"#)
+}
+
+fn lista_permisos() -> String {
+    let lista = privacidad::permisos_guardados();
+    if lista.is_empty() {
+        return r#"<p>Ningún sitio te ha pedido permisos todavía. Cuando una web quiera usar tu cámara, micrófono,
+ubicación o notificaciones, Berners te preguntará y recordará lo que elijas.</p>"#
+            .into();
+    }
+    let filas: String = lista
+        .iter()
+        .map(|(origen, tipo, si)| {
+            let host = origen.split_once("://").map_or(origen.as_str(), |(_, h)| h);
+            format!(
+                r#"<form class="fila" method="post" action="/ajustes"><span>{host} <small>{nombre}</small></span><b class="{clase}">{estado}</b><input type="hidden" name="origen" value="{origen}"><input type="hidden" name="tipo" value="{tipo}"><button class="sec" type="submit" name="accion" value="quitar_permiso">Quitar</button></form>"#,
+                host = esc(host),
+                nombre = privacidad::nombre(tipo),
+                clase = if *si { "si" } else { "no" },
+                estado = if *si { "Permitido" } else { "Bloqueado" },
+                origen = esc(origen),
+                tipo = esc(tipo),
+            )
+        })
+        .collect();
+    format!(r#"<div class="filas">{filas}</div>"#)
 }
 
 fn redirigir(url: &str) -> String {
@@ -515,7 +639,8 @@ fn sin_fragmento(url: &str) -> &str {
 }
 
 fn se_guarda(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://"))
+    !privacidad::privada()
+        && (url.starts_with("https://") || url.starts_with("http://"))
         && !url.starts_with(INICIO)
         && dominio(url) != "html.duckduckgo.com"
 }
@@ -653,6 +778,9 @@ fn escribir_historial(lista: &[String]) {
 
 /// Guarda una busqueda arriba del todo (sin repetidas).
 fn agregar_historial(q: &str) {
+    if privacidad::privada() {
+        return;
+    }
     let q = q.replace(['\r', '\n'], " ").trim().to_string();
     let mut lista = leer_historial();
     lista.retain(|h| !h.eq_ignore_ascii_case(&q));

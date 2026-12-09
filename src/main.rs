@@ -14,6 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod buscador;
+mod privacidad;
 mod sesion;
 
 use std::time::{Duration, Instant};
@@ -89,6 +90,8 @@ enum Atajo {
     Cerrar,
     /// Ctrl+Tab
     Pestanas,
+    /// Ctrl+Shift+N
+    Privada,
 }
 
 enum Evento {
@@ -106,7 +109,27 @@ enum Evento {
     Atajo(Atajo),
     /// Captura de una pestana (JPEG) para su miniatura.
     Miniatura(u32, Option<Vec<u8>>),
+    /// Una web pide un permiso (numero de la peticion, origen, permiso).
+    Permiso(u64, String, String),
+    /// Se escribio una contrasena en esta direccion.
+    Clave(String),
+    /// Desde Ajustes: borrar cookies y datos de sitios / cache.
+    BorrarDatos { sitios: bool, cache: bool },
 }
+
+/// Lo que se inyecta en cada pagina: avisa a Berners cuando escribes una contrasena
+/// (solo en https y en la pagina principal) para proteger ese sitio. No lee la contrasena.
+const JS_CLAVE: &str = r#"(() => {
+  if (window.top !== window || location.protocol !== 'https:') return;
+  let hecho = false;
+  addEventListener('input', e => {
+    const t = e.target;
+    if (!hecho && t && t.type === 'password' && t.value) {
+      hecho = true;
+      try { window.ipc.postMessage('clave'); } catch (_) {}
+    }
+  }, true);
+})();"#;
 
 /// Donde esta la lista de sugerencias de la barra (en pixeles CSS).
 #[derive(Clone, Copy, Default)]
@@ -157,6 +180,8 @@ struct Navegador {
     sesion_guardada: String,
     /// Tema elegido: None = el de Windows, Some(true) = oscuro, Some(false) = claro.
     tema: Option<bool>,
+    /// Ventana privada: pestanas InPrivate y nada se guarda en disco.
+    privada: bool,
 }
 
 fn main() {
@@ -178,9 +203,23 @@ fn main() {
     // Sin GPU se ahorran ~100 MB (dibuja el procesador). "berners.exe --gpu" la activa.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usar_gpu = args.iter().any(|a| a == "--gpu");
+    let privada = args.iter().any(|a| a == "--privada");
+    if privada {
+        privacidad::marcar_privada();
+        ventana.set_title("Berners privada");
+    }
     let texto: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(|a| a.as_str()).collect();
     let pedida = texto.join(" ");
-    let args_motor = if usar_gpu { ARGS_MOTOR.to_string() } else { format!("{ARGS_MOTOR} --disable-gpu") };
+    // Los sitios protegidos van cada uno en su propio proceso; el resto comparte uno solo.
+    // Una ventana privada abierta desde Berners usa las mismas opciones que la ventana
+    // principal (el motor exige que coincidan para compartir su proceso).
+    let args_motor = match std::env::var("BERNERS_MOTOR") {
+        Ok(a) if privada && !a.is_empty() => a,
+        _ => {
+            let base = if usar_gpu { ARGS_MOTOR.to_string() } else { format!("{ARGS_MOTOR} --disable-gpu") };
+            format!("{base} {}", privacidad::argumento_motor())
+        }
+    };
 
     // --- Barra de direcciones (tambien dibuja la vista de pestanas) ---
     let (barra_rect, _) = medidas(&ventana);
@@ -190,6 +229,7 @@ fn main() {
         .with_bounds(barra_rect)
         .with_asynchronous_custom_protocol("berners".into(), |_id, req, resp| buscador::servir(req, resp))
         .with_url(format!("{INICIO}barra"))
+        .with_initialization_script(if privada { "window.BERNERS_PRIVADA = true;" } else { "" })
         .with_default_context_menus(false)
         .with_hotkeys_zoom(false)
         .with_ipc_handler(move |req: Request<String>| {
@@ -219,9 +259,19 @@ fn main() {
         ultimo_repaso: Instant::now(),
         sesion_guardada: String::new(),
         tema: leer_tema(),
+        privada,
     };
+    {
+        // Ajustes (que sirve el buscador) pide borrar cookies o cache: lo hace el motor.
+        let p = nav.proxy.clone();
+        buscador::al_borrar_datos(move |sitios, cache| {
+            let _ = p.send_event(Evento::BorrarDatos { sitios, cache });
+        });
+    }
     nav.aplicar_tema();
-    nav.restaurar();
+    if !privada {
+        nav.restaurar();
+    }
     if !pedida.trim().is_empty() || nav.pestanas.is_empty() {
         // "berners.exe wikipedia.org" (o un enlace abierto desde otro programa) va en una pestana nueva.
         nav.nueva_pestana(&resolver(&pedida));
@@ -299,7 +349,20 @@ impl Navegador {
         self.ventana.set_theme(self.tema.map(|o| if o { Theme::Dark } else { Theme::Light }));
     }
 
+    /// Abre otra ventana de Berners en modo privado (es otro programa: al cerrarla no queda nada).
+    fn abrir_privada(&self) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .arg("--privada")
+                .env("BERNERS_MOTOR", &self.args_motor)
+                .spawn();
+        }
+    }
+
     fn guardar_sesion(&mut self) {
+        if self.privada {
+            return;
+        }
         let t = sesion::texto(self.pestanas.iter().map(|p| (p.url.as_str(), p.titulo.as_str())), self.activa);
         if t != self.sesion_guardada {
             sesion::guardar(&t);
@@ -370,8 +433,24 @@ impl Navegador {
                 }
                 Atajo::Cerrar => self.cerrar_pestana(self.activa),
                 Atajo::Pestanas => self.alternar_vista(),
+                Atajo::Privada => self.abrir_privada(),
             },
             Evento::Barra(msg) => self.mensaje_barra(&msg),
+            Evento::Permiso(n, origen, tipo) => {
+                let host = origen.split_once("://").map_or(origen.as_str(), |(_, h)| h);
+                let js = format!(
+                    "pedirPermiso({n}, {}, {})",
+                    texto_js(host),
+                    texto_js(privacidad::frase(&tipo))
+                );
+                let _ = self.barra.evaluate_script(&js);
+            }
+            Evento::Clave(url) => {
+                if let Some(d) = privacidad::aprender(&url) {
+                    let _ = self.barra.evaluate_script(&format!("avisoProtegido({})", texto_js(&d)));
+                }
+            }
+            Evento::BorrarDatos { sitios, cache } => motor::borrar_datos(&self.barra, sitios, cache),
         }
     }
 
@@ -384,6 +463,7 @@ impl Navegador {
                 return;
             }
             "tema" => return self.cambiar_tema(),
+            "privada" => return self.abrir_privada(),
             "nueva" => {
                 self.cerrar_vista();
                 return self.nueva_pestana(INICIO);
@@ -394,6 +474,22 @@ impl Navegador {
             if let Some(i) = self.indice(id) {
                 self.cerrar_vista();
                 self.activar(i);
+            }
+            return;
+        }
+        if let Some(resto) = msg.strip_prefix("permiso:") {
+            // "permiso:N:si" / "permiso:N:no" (se recuerda) / "permiso:N:cerrar" (no se recuerda)
+            let (n, respuesta) = resto.split_once(':').unwrap_or((resto, ""));
+            let Ok(n) = n.parse::<u64>() else { return };
+            let decision = match respuesta {
+                "si" => Some(true),
+                "no" => Some(false),
+                _ => None,
+            };
+            if let Some((origen, tipo)) = motor::responder_permiso(n, decision.unwrap_or(false)) {
+                if let Some(permitir) = decision {
+                    privacidad::guardar_permiso(&origen, &tipo, permitir);
+                }
             }
             return;
         }
@@ -428,12 +524,21 @@ impl Navegador {
         let (_, rect) = medidas(&self.ventana);
         let fondo = if self.oscuro() { (27, 27, 29, 255) } else { (255, 255, 255, 255) };
         let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+        let p5 = self.proxy.clone();
         let vista = WebViewBuilder::new_with_web_context(&mut self.contexto)
             .with_additional_browser_args(self.args_motor.as_str())
             .with_bounds(rect)
             .with_background_color(fondo)
             .with_asynchronous_custom_protocol("berners".into(), |_id, req, resp| buscador::servir(req, resp))
             .with_url(url)
+            .with_incognito(self.privada)
+            .with_initialization_script(JS_CLAVE)
+            .with_ipc_handler(move |req: Request<String>| {
+                // La direccion la pone el motor (no la pagina): no se puede falsificar.
+                if req.body() == "clave" {
+                    let _ = p5.send_event(Evento::Clave(req.uri().to_string()));
+                }
+            })
             .with_focused(true)
             .with_on_page_load_handler(move |ev, url| {
                 let cargando = matches!(ev, PageLoadEvent::Started);
@@ -455,6 +560,7 @@ impl Navegador {
         let _ = bloqueador::instalar(&vista);
         motor::al_empezar(&vista, id, self.proxy.clone());
         motor::esquema(&vista, self.tema);
+        motor::permisos(&vista, self.proxy.clone());
         motor::atajos(&vista, p4);
         vista
     }
@@ -649,10 +755,11 @@ impl Navegador {
     fn poner_titulo(&self) {
         let Some(p) = self.pestanas.get(self.activa) else { return };
         let t = titulo_visible(p);
+        let nombre = if self.privada { "Berners privada" } else { "Berners" };
         if self.en_vista || t == "Berners" {
-            self.ventana.set_title("Berners");
+            self.ventana.set_title(nombre);
         } else {
-            self.ventana.set_title(&format!("{t} - Berners"));
+            self.ventana.set_title(&format!("{t} | {nombre}"));
         }
     }
 
@@ -770,22 +877,23 @@ fn medidas(ventana: &Window) -> (Rect, Rect) {
 
 mod motor {
     //! Funciones de WebView2 que wry no trae: atajos de teclado, miniaturas y audio.
-    use super::{Atajo, Evento};
-    use std::{cell::RefCell, rc::Rc};
+    use super::{Atajo, Evento, privacidad};
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
     use tao::event_loop::EventLoopProxy;
     use webview2_com::{
-        AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, NavigationStartingEventHandler,
+        AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
+        NavigationStartingEventHandler, PermissionRequestedEventHandler, take_pwstr,
         Microsoft::Web::WebView2::Win32::*,
     };
     use windows::Win32::{
         Foundation::{HGLOBAL, HWND},
         System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal},
         UI::{
-            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL},
+            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT},
             WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos},
         },
     };
-    use windows::core::{BOOL, Interface};
+    use windows::core::{BOOL, Interface, PWSTR};
     use wry::{WebView, WebViewExtWindows};
 
     /// Ctrl+L, Ctrl+T, Ctrl+W y Ctrl+Tab. Los atiende el motor, asi ninguna web puede imitarlos.
@@ -803,7 +911,9 @@ mod motor {
             }
             let mut tecla = 0u32;
             unsafe { args.VirtualKey(&mut tecla)? };
+            let mayus = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             let atajo = match tecla {
+                0x4E if mayus => Atajo::Privada, // Shift+N
                 0x4C => Atajo::Barra,    // L
                 0x54 => Atajo::Nueva,    // T
                 0x57 => Atajo::Cerrar,   // W
@@ -842,6 +952,110 @@ mod motor {
         unsafe {
             if let Ok(perfil) = wv.webview().cast::<ICoreWebView2_13>().and_then(|c| c.Profile()) {
                 let _ = perfil.SetPreferredColorScheme(valor);
+            }
+        }
+    }
+
+    thread_local! {
+        /// Permisos esperando a que respondas en la barra: numero -> (peticion, espera, origen, permiso).
+        static PENDIENTES: RefCell<HashMap<u64, (ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Deferral, String, String)>> =
+            RefCell::new(HashMap::new());
+        static SIGUIENTE: RefCell<u64> = const { RefCell::new(1) };
+    }
+
+    fn tipo_permiso(k: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
+        Some(match k {
+            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microfono",
+            COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camara",
+            COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "ubicacion",
+            COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notificaciones",
+            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "portapapeles",
+            COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => "descargas",
+            COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE => "archivos",
+            COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS => "sensores",
+            COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS => "fuentes",
+            COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES => "midi",
+            COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT => "ventanas",
+            // La reproduccion automatica y lo desconocido los decide el motor.
+            _ => return None,
+        })
+    }
+
+    /// Cuando una web pide camara, microfono, ubicacion...: si ya lo decidiste, se aplica;
+    /// si no, la peticion espera y la barra te pregunta.
+    pub fn permisos(wv: &WebView, proxy: EventLoopProxy<Evento>) {
+        let mut token = 0i64;
+        let manejador = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut k = COREWEBVIEW2_PERMISSION_KIND::default();
+            unsafe { args.PermissionKind(&mut k)? };
+            let Some(tipo) = tipo_permiso(k) else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            unsafe { args.Uri(&mut uri)? };
+            let origen = privacidad::origen(&take_pwstr(uri));
+            unsafe {
+                // La decision la guarda Berners, no el motor.
+                if let Ok(a3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    let _ = a3.SetSavesInProfile(false);
+                }
+                // Tambien vale para los marcos de dentro de la pagina (videollamadas incrustadas).
+                if let Ok(a2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                    let _ = a2.SetHandled(true);
+                }
+            }
+            if let Some(permitir) = privacidad::permiso(&origen, tipo) {
+                let estado = if permitir { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY };
+                unsafe { args.SetState(estado)? };
+                return Ok(());
+            }
+            let espera = unsafe { args.GetDeferral()? };
+            let n = SIGUIENTE.with(|s| {
+                let mut s = s.borrow_mut();
+                *s += 1;
+                *s
+            });
+            PENDIENTES.with(|p| p.borrow_mut().insert(n, (args, espera, origen.clone(), tipo.to_string())));
+            let _ = proxy.send_event(Evento::Permiso(n, origen, tipo.to_string()));
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv.webview().add_PermissionRequested(&manejador, &mut token);
+        }
+    }
+
+    /// Respuesta de la barra a un permiso pendiente. Devuelve (origen, permiso).
+    pub fn responder_permiso(n: u64, permitir: bool) -> Option<(String, String)> {
+        let (args, espera, origen, tipo) = PENDIENTES.with(|p| p.borrow_mut().remove(&n))?;
+        let estado = if permitir { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY };
+        unsafe {
+            let _ = args.SetState(estado);
+            let _ = espera.Complete();
+        }
+        Some((origen, tipo))
+    }
+
+    /// Borra del perfil las cookies y datos de sitios (cierra las sesiones) y/o la cache.
+    pub fn borrar_datos(wv: &WebView, sitios: bool, cache: bool) {
+        let mut tipos = COREWEBVIEW2_BROWSING_DATA_KINDS(0);
+        if sitios {
+            tipos.0 |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY.0
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY.0;
+        }
+        if cache {
+            tipos.0 |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0;
+        }
+        if tipos.0 == 0 {
+            return;
+        }
+        unsafe {
+            if let Ok(perfil) = wv
+                .webview()
+                .cast::<ICoreWebView2_13>()
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile2>())
+            {
+                let _ = perfil.ClearBrowsingData(tipos, &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))));
             }
         }
     }
