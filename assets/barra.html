@@ -216,7 +216,11 @@
   function pareceWeb(t) {
     t = t.trim();
     if (/^(https?:\/\/|file:\/\/\/|about:|edge:)/i.test(t)) return true;
-    return !/\s/.test(t) && (/^localhost/i.test(t) || (t.includes('.') && !t.startsWith('.') && !t.endsWith('.')));
+    if (/\s/.test(t)) return false;
+    const h = t.split(/[/?#]/)[0].replace(/:\d+$/, '');
+    if (/^localhost$/i.test(h) || /^(\d{1,3}\.){3}\d{1,3}$/.test(h)) return true;
+    if (/^[\d.]+$/.test(h)) return false; // "3.14" es un numero
+    return h.includes('.') && !h.startsWith('.') && !h.endsWith('.');
   }
   // Sugerencias: lo escrito va normal y lo que se completa en negrita (como Google y Brave).
   function completado(texto, e) {
@@ -309,7 +313,7 @@
     // Primera fila = lo que pasa al pulsar Enter. Si es un sitio que ya visitaste, con su nombre.
     const propio = (local.sitios || []).find(s => host(s.url) === valor.toLowerCase());
     items = [propio
-      ? { tipo: 'sitio', url: valor, titulo: propio.titulo }
+      ? { tipo: 'sitio', url: propio.url, titulo: propio.titulo }
       : { tipo: pareceWeb(valor) ? 'ir' : 'buscar', texto: valor }];
     for (const s of local.sitios || []) {
       if (items.length >= 4) break;
@@ -493,7 +497,7 @@
     crecer(t, 'tab:' + t.dataset.id);
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && actual) return responder(null);
+    if (e.key === 'Escape' && actual && document.activeElement !== u) return responder(null);
     if (e.key === 'Escape' && enVista && document.activeElement !== u) volver();
   });
 

@@ -50,7 +50,7 @@ pub fn aprendidos() -> Vec<String> {
         .unwrap_or_default()
         .lines()
         .map(|l| l.trim().to_lowercase())
-        .filter(|l| !l.is_empty())
+        .filter(|l| l.contains('.') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
         .collect()
 }
 

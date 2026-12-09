@@ -182,6 +182,9 @@ struct Navegador {
     tema: Option<bool>,
     /// Ventana privada: pestanas InPrivate y nada se guarda en disco.
     privada: bool,
+    /// Ya habia otra ventana de Berners abierta: esta no recupera ni guarda pestanas
+    /// (si no, las dos se pisarian el archivo de la sesion).
+    sin_sesion: bool,
 }
 
 fn main() {
@@ -260,6 +263,7 @@ fn main() {
         sesion_guardada: String::new(),
         tema: leer_tema(),
         privada,
+        sin_sesion: privada || !motor::primera_ventana(),
     };
     {
         // Ajustes (que sirve el buscador) pide borrar cookies o cache: lo hace el motor.
@@ -269,7 +273,7 @@ fn main() {
         });
     }
     nav.aplicar_tema();
-    if !privada {
+    if !nav.sin_sesion {
         nav.restaurar();
     }
     if !pedida.trim().is_empty() || nav.pestanas.is_empty() {
@@ -346,6 +350,10 @@ impl Navegador {
     /// y tambien las webs que tienen modo oscuro (YouTube, Wikipedia, GitHub...).
     fn aplicar_tema(&self) {
         motor::esquema(&self.barra, self.tema);
+        // Las pestanas privadas usan otro perfil (InPrivate): hay que avisarlo aparte.
+        for vista in self.pestanas.iter().filter_map(|p| p.vista.as_ref()) {
+            motor::esquema(vista, self.tema);
+        }
         self.ventana.set_theme(self.tema.map(|o| if o { Theme::Dark } else { Theme::Light }));
     }
 
@@ -360,7 +368,7 @@ impl Navegador {
     }
 
     fn guardar_sesion(&mut self) {
-        if self.privada {
+        if self.sin_sesion {
             return;
         }
         let t = sesion::texto(self.pestanas.iter().map(|p| (p.url.as_str(), p.titulo.as_str())), self.activa);
@@ -554,7 +562,14 @@ impl Navegador {
             .with_document_title_changed_handler(move |t| {
                 let _ = p2.send_event(Evento::Titulo(id, t));
             })
-            .with_new_window_req_handler(move |url, _| {
+            .with_new_window_req_handler(move |url, ventana| {
+                // Una ventanita con tamano (window.open con width/height) es casi siempre un
+                // inicio de sesion ("Continuar con Google"...): se abre como ventana aparte
+                // para que pueda devolver el resultado a la pagina. Los enlaces normales
+                // que piden ventana nueva se abren en otra pestana.
+                if ventana.size.is_some() {
+                    return NewWindowResponse::Allow;
+                }
                 let _ = p3.send_event(Evento::Abrir(url));
                 NewWindowResponse::Deny
             })
@@ -885,7 +900,7 @@ mod motor {
     use tao::event_loop::EventLoopProxy;
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
-        NavigationStartingEventHandler, PermissionRequestedEventHandler, take_pwstr,
+        NavigationStartingEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler, take_pwstr,
         Microsoft::Web::WebView2::Win32::*,
     };
     use windows::Win32::{
@@ -936,12 +951,42 @@ mod motor {
     /// para que la linea de carga salga desde el primer momento.
     pub fn al_empezar(wv: &WebView, id: u32, proxy: EventLoopProxy<Evento>) {
         let mut token = 0i64;
+        let p = proxy.clone();
         let manejador = NavigationStartingEventHandler::create(Box::new(move |_, _| {
-            let _ = proxy.send_event(Evento::Cargando(id, true));
+            let _ = p.send_event(Evento::Cargando(id, true));
+            Ok(())
+        }));
+        // Las webs que cambian de pagina sin recargar (YouTube, Instagram, X...) solo avisan
+        // por aqui: sin esto la barra y las pestanas guardadas se quedarian con la direccion vieja.
+        let cambio = SourceChangedEventHandler::create(Box::new(move |wv, _| {
+            let Some(wv) = wv else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            unsafe { wv.Source(&mut uri)? };
+            let _ = proxy.send_event(Evento::Url(id, take_pwstr(uri)));
             Ok(())
         }));
         unsafe {
             let _ = wv.webview().add_NavigationStarting(&manejador, &mut token);
+            let _ = wv.webview().add_SourceChanged(&cambio, &mut token);
+        }
+    }
+
+    /// true si es la primera ventana normal de Berners abierta con estos datos.
+    pub fn primera_ventana() -> bool {
+        use windows::Win32::{
+            Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+            System::Threading::CreateMutexW,
+        };
+        let datos = std::env::var("LOCALAPPDATA").unwrap_or_default().to_lowercase();
+        // Nombre propio para cada carpeta de datos (FNV-1a).
+        let marca = datos.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        let nombre = windows::core::HSTRING::from(format!("Local\\Berners-{marca:016x}"));
+        unsafe {
+            match CreateMutexW(None, false, &nombre) {
+                // El mutex no se cierra: vive mientras viva Berners.
+                Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
+                Err(_) => true,
+            }
         }
     }
 
@@ -1169,9 +1214,22 @@ fn direccion(t: &str) -> Option<String> {
     if ["http://", "https://", "file:///", "about:", "edge:"].iter().any(|s| minus.starts_with(s)) {
         return Some(t.to_string());
     }
-    let parece_web = !t.contains(char::is_whitespace)
-        && (minus.starts_with("localhost")
-            || (t.contains('.') && !t.ends_with('.') && !t.starts_with('.')));
+    if t.contains(char::is_whitespace) {
+        return None;
+    }
+    let host = minus.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h);
+    let partes: Vec<&str> = host.split('.').collect();
+    let es_ip = partes.len() == 4 && partes.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit()));
+    // Tu PC o tu red (router, servidor de pruebas): casi nunca tienen https.
+    if host == "localhost" || es_ip {
+        return Some(format!("http://{t}"));
+    }
+    // "3.14" o "2.5" son numeros, no webs.
+    if host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let parece_web = host.contains('.') && !host.ends_with('.') && !host.starts_with('.');
     parece_web.then(|| format!("https://{t}"))
 }
 
@@ -1318,3 +1376,20 @@ mod bloqueador {
     }
 }
 
+
+#[cfg(test)]
+mod pruebas {
+    use super::direccion;
+
+    #[test]
+    fn decide_si_es_web_o_busqueda() {
+        assert_eq!(direccion("wikipedia.org").as_deref(), Some("https://wikipedia.org"));
+        assert_eq!(direccion("web.whatsapp.com/abc").as_deref(), Some("https://web.whatsapp.com/abc"));
+        assert_eq!(direccion("localhost:3000").as_deref(), Some("http://localhost:3000"));
+        assert_eq!(direccion("192.168.1.1").as_deref(), Some("http://192.168.1.1"));
+        assert_eq!(direccion("http://neverssl.com").as_deref(), Some("http://neverssl.com"));
+        assert_eq!(direccion("3.14"), None);
+        assert_eq!(direccion("como hacer pan"), None);
+        assert_eq!(direccion("youtube"), None);
+    }
+}
