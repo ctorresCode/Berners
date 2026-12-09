@@ -385,6 +385,7 @@ impl Navegador {
             "back" => { let _ = vista.evaluate_script("history.back()"); }
             "forward" => { let _ = vista.evaluate_script("history.forward()"); }
             "reload" => { let _ = vista.reload(); }
+            "stop" => motor::detener(vista),
             "home" => { let _ = vista.load_url(INICIO); }
             m if m.starts_with("go:") => { let _ = vista.load_url(&resolver(&m[3..])); }
             _ => {}
@@ -424,6 +425,7 @@ impl Navegador {
             .build_as_child(&self.ventana)
             .expect("no se pudo crear la pestana");
         let _ = bloqueador::instalar(&vista);
+        motor::al_empezar(&vista, id, self.proxy.clone());
         motor::atajos(&vista, p4);
         vista
     }
@@ -731,7 +733,7 @@ mod motor {
     use std::{cell::RefCell, rc::Rc};
     use tao::event_loop::EventLoopProxy;
     use webview2_com::{
-        AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
+        AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, NavigationStartingEventHandler,
         Microsoft::Web::WebView2::Win32::*,
     };
     use windows::Win32::{
@@ -773,6 +775,26 @@ mod motor {
         }));
         unsafe {
             let _ = wv.controller().add_AcceleratorKeyPressed(&manejador, &mut token);
+        }
+    }
+
+    /// Avisa en cuanto la pagina empieza a abrirse (antes de que el servidor conteste),
+    /// para que la linea de carga salga desde el primer momento.
+    pub fn al_empezar(wv: &WebView, id: u32, proxy: EventLoopProxy<Evento>) {
+        let mut token = 0i64;
+        let manejador = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+            let _ = proxy.send_event(Evento::Cargando(id, true));
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv.webview().add_NavigationStarting(&manejador, &mut token);
+        }
+    }
+
+    /// Detiene la carga de la pagina.
+    pub fn detener(wv: &WebView) {
+        unsafe {
+            let _ = wv.webview().Stop();
         }
     }
 
