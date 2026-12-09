@@ -472,8 +472,11 @@ impl Navegador {
         }
         if let Some(id) = msg.strip_prefix("tab:").and_then(|v| v.parse().ok()) {
             if let Some(i) = self.indice(id) {
-                self.cerrar_vista();
+                // Primero la pestana se pone detras de la vista (que esta terminando de crecer
+                // la miniatura) y luego se quita la vista: la pagina aparece justo en su sitio.
                 self.activar(i);
+                self.cerrar_vista();
+                self.enfocar_pagina();
             }
             return;
         }
@@ -671,8 +674,8 @@ impl Navegador {
 
     fn alternar_vista(&mut self) {
         if self.en_vista {
-            self.cerrar_vista();
-            self.enfocar_pagina();
+            // La barra hace crecer la miniatura de la pestana actual y luego avisa con "salir".
+            let _ = self.barra.evaluate_script("volver()");
         } else {
             self.abrir_vista();
         }

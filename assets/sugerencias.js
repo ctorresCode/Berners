@@ -36,7 +36,13 @@
   const LUPA = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
   const RELOJ = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>';
 
-  document.head.insertAdjacentHTML('beforeend', '<style>' + ESTILO + '</style>');
+  document.head.insertAdjacentHTML('beforeend', '<style>' + ESTILO + `
+    html, body, header, input, main, nav a, .aviso, .fila, .r p, .r .s, .r .n, footer, .lupa, img, button {
+      transition: background-color .3s ease, color .3s ease, border-color .3s ease, stroke .3s ease, filter .3s ease; }
+    form.sg-abierto .sg { animation: sg-bajar .14s ease-out; }
+    @keyframes sg-bajar { from { opacity: 0; clip-path: inset(0 0 100% 0); } to { opacity: 1; clip-path: inset(0); } }
+  </style>`);
+
   document.querySelectorAll('form[data-sugerir]').forEach(iniciar);
 
   function esc(s) {

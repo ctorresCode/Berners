@@ -29,7 +29,8 @@
      Berners recorta la ventana con esta forma, asi el resto de la pagina sigue visible. */
   #lista { display: none; position: absolute; top: 35px; padding: 4px 0 10px; background: #fff;
     border: 1px solid #111; border-top: 0; border-radius: 0 0 15px 15px; }
-  body.abierto #lista { display: block; }
+  body.abierto #lista { display: block; animation: bajar .14s ease-out; }
+  @keyframes bajar { from { opacity: 0; clip-path: inset(0 0 100% 0); } to { opacity: 1; clip-path: inset(0); } }
   .it { display: flex; align-items: center; gap: 12px; height: 34px; margin: 0 6px; padding: 0 6px 0 8px; border-radius: 8px; cursor: pointer; color: #222; }
   .it.sel, .it:hover { background: #efefed; }
   .it > svg.i { flex: none; width: 16px; height: 16px; margin: 0; color: #8a8a8a; }
@@ -56,7 +57,7 @@
   .cab { max-width: 1200px; margin: 0 auto 16px; color: #444; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
   .cab small { color: #888; font-size: 12px; }
   .rejilla { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; max-width: 1200px; margin: 0 auto; }
-  .tarjeta { background: #fff; border-radius: 12px; overflow: hidden; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.14); outline: 2px solid transparent; outline-offset: 2px; transition: transform .12s, box-shadow .12s; }
+  .tarjeta { background: #fff; border-radius: 12px; overflow: hidden; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.14); outline: 2px solid transparent; outline-offset: 2px; transition: transform .12s, box-shadow .12s, background-color .3s ease, outline-color .3s ease; }
   .tarjeta:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,.14); }
   .tarjeta.activa { outline-color: #111; }
   .tarjeta.saliendo { opacity: 0; transform: scale(.94); pointer-events: none; transition: opacity .14s, transform .14s; }
@@ -93,7 +94,7 @@
   /* Ventanita de permisos y avisos: cae bajo la barra, como la lista */
   #panel { display: none; position: absolute; top: 40px; width: 390px; max-width: calc(100vw - 16px); z-index: 3; padding: 14px 16px;
     background: #fff; border: 1px solid #111; border-top: 0; border-radius: 0 0 15px 15px; }
-  body.con-panel #panel { display: block; }
+  body.con-panel #panel { display: block; animation: bajar .18s ease-out; }
   #panel p { color: #222; line-height: 1.45; margin-bottom: 12px; }
   #panel .botones { display: flex; justify-content: flex-end; gap: 8px; }
   #panel button { width: auto; height: 30px; padding: 0 16px; border-radius: 15px; font-size: 13px; }
@@ -101,6 +102,15 @@
   #panel .si { background: #111; color: #fff; } #panel .si:hover { background: #333; }
 
   /* ---- Modo oscuro (lo decide Berners con el boton de la luna, o Windows) ---- */
+  /* Al abrir la vista de pestanas: las tarjetas entran con un leve acercamiento */
+  #vista.entra .tarjeta { animation: entrar .18s ease-out both; }
+  @keyframes entrar { from { opacity: 0; transform: scale(.96); } }
+  /* La miniatura que crece hasta ser la pagina */
+  .zoom { position: fixed; z-index: 5; border-radius: 12px; background: #fff top center / cover no-repeat; box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+  /* Cambio de tema: los colores se funden en vez de saltar */
+  html, body, #fila, button, input, #vista, .cab, .mini, .tt, .nueva, #panel, #panel p, #inseguro, #privada {
+    transition: background-color .3s ease, color .3s ease, border-color .3s ease; }
+
   @media (prefers-color-scheme: dark) {
     html, body, #fila { background: #232325; }
     #fila { border-bottom-color: #3a3a3d; }
@@ -135,6 +145,7 @@
     #privada { background: #6b4fa0; }
     .cab .privada-btn { color: #c8c8c6; }
     #panel { background: #2c2c2f; border-color: #d8d8d6; }
+    .zoom { background-color: #1b1b1d; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
     #panel p { color: #e8e8e6; }
     #panel .no { background: #3a3a3d; color: #e8e8e6; } #panel .no:hover { background: #46464a; }
     #panel .si { background: #ececea; color: #111; } #panel .si:hover { background: #fff; }
@@ -364,7 +375,13 @@
   function setPestanas(n) { document.getElementById('num').textContent = n; }
   function mostrarPestanas(lista) {
     const mismas = enVista && lista.length === pestanas.length && lista.every((p, i) => p.id === pestanas[i].id);
+    const entrando = !enVista;
     pestanas = lista; enVista = true; document.body.classList.add('vista');
+    if (entrando) {
+      document.querySelectorAll('.zoom').forEach(z => z.remove());
+      vista.classList.add('entra');
+      setTimeout(() => vista.classList.remove('entra'), 260);
+    }
     // Si son las mismas pestanas, solo se actualiza lo que cambia (sin redibujar todo = sin parpadeos).
     if (mismas && vista.querySelector('.rejilla')) {
       for (const p of lista) {
@@ -383,7 +400,36 @@
     const cab = vista.querySelector('.cab span');
     if (cab) cab.textContent = n + ' ' + (n === 1 ? 'pestaña' : 'pestañas');
   }
-  function ocultarPestanas() { enVista = false; document.body.classList.remove('vista'); }
+  function ocultarPestanas() {
+    enVista = false;
+    document.body.classList.remove('vista');
+    document.querySelectorAll('.zoom').forEach(z => z.remove());
+  }
+
+  // La miniatura de la tarjeta crece hasta ocupar toda la pagina; al terminar, Berners
+  // pone la pestana de verdad en ese mismo sitio (msg = 'tab:ID' o 'salir').
+  function crecer(t, msg) {
+    if (document.querySelector('.zoom')) return;
+    const mini = t && t.querySelector('.mini');
+    if (!mini) return send(msg);
+    const r = mini.getBoundingClientRect();
+    const z = document.createElement('div');
+    z.className = 'zoom';
+    if (mini.style.backgroundImage) z.style.backgroundImage = mini.style.backgroundImage;
+    document.body.appendChild(z);
+    const anim = z.animate([
+      { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', borderRadius: '12px' },
+      { left: '0px', top: '40px', width: innerWidth + 'px', height: (innerHeight - 40) + 'px', borderRadius: '0px' },
+    ], { duration: 220, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'forwards' });
+    let hecho = false;
+    const terminar = () => { if (!hecho) { hecho = true; send(msg); } };
+    anim.onfinish = terminar;
+    // Red de seguridad (PC muy cargado o la pestana ya no existe): se cambia igual
+    // y la miniatura no se queda tapando la vista.
+    setTimeout(() => { terminar(); setTimeout(() => { if (enVista) z.remove(); }, 300); }, 1500);
+  }
+  // Volver a la pestana actual (Esc, Ctrl+Tab o el boton de pestanas).
+  function volver() { crecer(vista.querySelector('.tarjeta.activa'), 'salir'); }
 
   // Llega la captura de una pestana: se reduce a 400 px para que ocupe muy poco.
   function miniatura(id, datos) {
@@ -393,8 +439,11 @@
       c.width = 400;
       c.height = Math.max(1, Math.round(400 * img.height / img.width));
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      miniaturas.set(id, c.toDataURL('image/jpeg', 0.72));
-      if (enVista) pintarVista();
+      const url = c.toDataURL('image/jpeg', 0.72);
+      miniaturas.set(id, url);
+      // Solo cambia la imagen de esa tarjeta (redibujar todo repetiria la animacion de entrada).
+      const mini = vista.querySelector(`.tarjeta[data-id="${id}"] .mini`);
+      if (mini) { mini.style.backgroundImage = `url(${url})`; mini.textContent = ''; }
     };
     img.src = datos;
   }
@@ -427,14 +476,25 @@
       pestanas = pestanas.filter(p => p.id !== id);
       miniaturas.delete(id);
       contar();
-      setTimeout(() => t.remove(), 140);
+      // Donde estaban las demas tarjetas antes de quitar esta...
+      const antes = new Map([...vista.querySelectorAll('.tarjeta')].filter(x => x !== t).map(x => [x, x.getBoundingClientRect()]));
+      setTimeout(() => {
+        t.remove();
+        // ...y desde ahi se deslizan a su nuevo sitio en vez de saltar.
+        for (const [x, r] of antes) {
+          const n = x.getBoundingClientRect();
+          const dx = r.left - n.left, dy = r.top - n.top;
+          if (dx || dy) x.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+            { duration: 220, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+        }
+      }, 140);
       return send('cerrar:' + id);
     }
-    send('tab:' + t.dataset.id);
+    crecer(t, 'tab:' + t.dataset.id);
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && actual) return responder(null);
-    if (e.key === 'Escape' && enVista && document.activeElement !== u) send('salir');
+    if (e.key === 'Escape' && enVista && document.activeElement !== u) volver();
   });
 
   // --- Ventanita bajo la barra: permisos que piden las webs y avisos de Berners ---
