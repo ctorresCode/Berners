@@ -9,10 +9,12 @@
 //  - Pestanas dormidas: las que no miras liberan memoria al momento, y si pasan
 //    15 minutos sin usarse se "descartan" (solo queda su direccion y su miniatura).
 //  - Al minimizar, le pide al motor que libere toda la memoria que pueda.
+//  - Al abrirlo recupera las pestanas de la vez anterior, pero solo carga la que estabas viendo.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod buscador;
+mod sesion;
 
 use std::time::{Duration, Instant};
 
@@ -151,6 +153,8 @@ struct Navegador {
     en_vista: bool,
     minimizada: bool,
     ultimo_repaso: Instant,
+    /// Lo ultimo que se escribio en sesion.txt (para no escribir si nada cambio).
+    sesion_guardada: String,
 }
 
 fn main() {
@@ -173,7 +177,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usar_gpu = args.iter().any(|a| a == "--gpu");
     let texto: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(|a| a.as_str()).collect();
-    let url_inicial = resolver(&texto.join(" "));
+    let pedida = texto.join(" ");
     let args_motor = if usar_gpu { ARGS_MOTOR.to_string() } else { format!("{ARGS_MOTOR} --disable-gpu") };
 
     // --- Barra de direcciones (tambien dibuja la vista de pestanas) ---
@@ -211,8 +215,14 @@ fn main() {
         en_vista: false,
         minimizada: false,
         ultimo_repaso: Instant::now(),
+        sesion_guardada: String::new(),
     };
-    nav.nueva_pestana(&url_inicial);
+    nav.restaurar();
+    if !pedida.trim().is_empty() || nav.pestanas.is_empty() {
+        // "berners.exe wikipedia.org" (o un enlace abierto desde otro programa) va en una pestana nueva.
+        nav.nueva_pestana(&resolver(&pedida));
+    }
+    nav.guardar_sesion();
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + REPASO);
@@ -222,6 +232,7 @@ fn main() {
 
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                nav.guardar_sesion();
                 *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent { event: WindowEvent::Resized(tam), .. } => {
@@ -235,6 +246,43 @@ fn main() {
 
 impl Navegador {
     fn atender(&mut self, ev: Evento) {
+        // Solo estos eventos cambian las pestanas; los demas (cargando, miniaturas...) no.
+        let cambia = matches!(ev, Evento::Url(..) | Evento::Titulo(..) | Evento::Abrir(_) | Evento::Atajo(_) | Evento::Barra(_));
+        self.manejar(ev);
+        if cambia {
+            self.guardar_sesion();
+        }
+    }
+
+    /// Recupera las pestanas de la vez anterior. Solo se carga la que estabas viendo;
+    /// las demas quedan dormidas (sin gastar RAM) hasta que las abras.
+    fn restaurar(&mut self) {
+        let Some(s) = sesion::cargar() else { return };
+        for g in s.pestanas {
+            let id = self.siguiente_id;
+            self.siguiente_id += 1;
+            self.pestanas.push(Pestana {
+                id,
+                vista: None,
+                url: g.url,
+                titulo: g.titulo,
+                cargando: false,
+                oculta_desde: Some(Instant::now()),
+            });
+        }
+        self.activa = usize::MAX;
+        self.activar(s.activa);
+    }
+
+    fn guardar_sesion(&mut self) {
+        let t = sesion::texto(self.pestanas.iter().map(|p| (p.url.as_str(), p.titulo.as_str())), self.activa);
+        if t != self.sesion_guardada {
+            sesion::guardar(&t);
+            self.sesion_guardada = t;
+        }
+    }
+
+    fn manejar(&mut self, ev: Evento) {
         match ev {
             Evento::Url(id, url) => {
                 let Some(i) = self.indice(id) else { return };

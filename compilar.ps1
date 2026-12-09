@@ -6,8 +6,11 @@ $mingw = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory 
     ForEach-Object { Join-Path $_.FullName 'mingw64\bin' } | Select-Object -First 1
 $env:Path = "$env:USERPROFILE\.cargo\bin;$mingw;$env:Path"
 
+# cargo escribe su progreso por stderr: con 'Stop' PowerShell lo tomaria como un error.
+$ErrorActionPreference = 'Continue'
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw 'Error al compilar' }
+$ErrorActionPreference = 'Stop'
 
 $dll = Get-ChildItem 'target\release\build' -Recurse -Filter 'WebView2Loader.dll' |
     Where-Object { $_.Directory.Name -eq 'x64' } | Select-Object -First 1

@@ -16,6 +16,7 @@ Abre `dist\Berners\berners.exe`. Necesita los dos archivos de esa carpeta, que p
 | Atrás / Adelante | Botones o `Alt + ←` / `Alt + →` |
 | Recargar | Botón o `F5` |
 | Zoom | `Ctrl + rueda del ratón` o `Ctrl + +` / `Ctrl + -` |
+| Recuperar las pestañas | Automático: al abrir Berners vuelven las de la última vez (aunque se haya cerrado de golpe). Se guardan en `%LOCALAPPDATA%\Berners\sesion.txt` |
 | Activar la GPU | Abre `berners.exe --gpu` |
 | Configurar el buscador | Enlace **Ajustes** en la portada o en los resultados |
 
