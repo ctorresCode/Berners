@@ -115,6 +115,8 @@ enum Evento {
     Clave(String),
     /// Desde Ajustes: borrar cookies y datos de sitios / cache.
     BorrarDatos { sitios: bool, cache: bool },
+    /// Se abrio Berners otra vez: lo pedido va en una pestana de esta ventana.
+    Externo(String),
 }
 
 /// Lo que se inyecta en cada pagina: avisa a Berners cuando escribes una contrasena
@@ -188,6 +190,17 @@ struct Navegador {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let privada = args.iter().any(|a| a == "--privada");
+    let texto: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(|a| a.as_str()).collect();
+    let pedida = texto.join(" ");
+    // Si Berners ya esta abierto, lo pedido se abre alli en una pestana nueva y este
+    // se cierra sin crear ventana. Si la otra no contesta, se sigue como siempre.
+    let primera = privada || motor::primera_ventana();
+    if !primera && motor::enviar_a_la_abierta(&pedida) {
+        return;
+    }
+
     let event_loop = EventLoopBuilder::<Evento>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -204,15 +217,11 @@ fn main() {
     let mut contexto = WebContext::new(datos);
 
     // Sin GPU se ahorran ~100 MB (dibuja el procesador). "berners.exe --gpu" la activa.
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let usar_gpu = args.iter().any(|a| a == "--gpu");
-    let privada = args.iter().any(|a| a == "--privada");
     if privada {
         privacidad::marcar_privada();
         ventana.set_title("Berners privada");
     }
-    let texto: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(|a| a.as_str()).collect();
-    let pedida = texto.join(" ");
     // Los sitios protegidos van cada uno en su propio proceso; el resto comparte uno solo.
     // Una ventana privada abierta desde Berners usa las mismas opciones que la ventana
     // principal (el motor exige que coincidan para compartir su proceso).
@@ -263,7 +272,7 @@ fn main() {
         sesion_guardada: String::new(),
         tema: leer_tema(),
         privada,
-        sin_sesion: privada || !motor::primera_ventana(),
+        sin_sesion: privada || !primera,
     };
     {
         // Ajustes (que sirve el buscador) pide borrar cookies o cache: lo hace el motor.
@@ -273,6 +282,9 @@ fn main() {
         });
     }
     nav.aplicar_tema();
+    if !nav.sin_sesion {
+        motor::escuchar_otras(nav.proxy.clone());
+    }
     if !nav.sin_sesion {
         nav.restaurar();
     }
@@ -305,7 +317,10 @@ fn main() {
 impl Navegador {
     fn atender(&mut self, ev: Evento) {
         // Solo estos eventos cambian las pestanas; los demas (cargando, miniaturas...) no.
-        let cambia = matches!(ev, Evento::Url(..) | Evento::Titulo(..) | Evento::Abrir(_) | Evento::Atajo(_) | Evento::Barra(_));
+        let cambia = matches!(
+            ev,
+            Evento::Url(..) | Evento::Titulo(..) | Evento::Abrir(_) | Evento::Atajo(_) | Evento::Barra(_) | Evento::Externo(_)
+        );
         self.manejar(ev);
         if cambia {
             self.guardar_sesion();
@@ -413,6 +428,14 @@ impl Navegador {
             Evento::Abrir(url) => {
                 self.cerrar_vista();
                 self.nueva_pestana(&url);
+            }
+            Evento::Externo(pedida) => {
+                self.cerrar_vista();
+                self.nueva_pestana(&resolver(&pedida));
+                if self.ventana.is_minimized() {
+                    self.ventana.set_minimized(false);
+                }
+                self.ventana.set_focus();
             }
             Evento::AltoBarra(lista) => {
                 self.lista_barra = lista;
@@ -971,16 +994,78 @@ mod motor {
         }
     }
 
+    /// Nombre propio para cada carpeta de datos (FNV-1a).
+    fn marca() -> String {
+        let datos = std::env::var("LOCALAPPDATA").unwrap_or_default().to_lowercase();
+        let h = datos.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        format!("Berners-{h:016x}")
+    }
+
+    fn nombre_tuberia() -> String {
+        format!(r"\\.\pipe\{}", marca())
+    }
+
+    /// La ventana principal escucha aqui lo que le mandan las que se abren despues.
+    pub fn escuchar_otras(proxy: EventLoopProxy<Evento>) {
+        use std::{io::Read, os::windows::io::FromRawHandle};
+        use windows::Win32::{
+            Storage::FileSystem::PIPE_ACCESS_INBOUND,
+            System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT},
+        };
+        let nombre = windows::core::HSTRING::from(nombre_tuberia());
+        std::thread::spawn(move || loop {
+            let tubo = unsafe {
+                CreateNamedPipeW(
+                    &nombre,
+                    PIPE_ACCESS_INBOUND,
+                    PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_UNLIMITED_INSTANCES,
+                    0,
+                    4096,
+                    0,
+                    None,
+                )
+            };
+            if tubo.is_invalid() {
+                return;
+            }
+            // Si la otra ya se conecto antes de llegar aqui, devuelve error pero sirve igual.
+            let _ = unsafe { ConnectNamedPipe(tubo, None) };
+            let mut archivo = unsafe { std::fs::File::from_raw_handle(tubo.0) };
+            let mut texto = String::new();
+            let leido = (&mut archivo).take(8192).read_to_string(&mut texto);
+            drop(archivo);
+            if leido.is_ok() && proxy.send_event(Evento::Externo(texto)).is_err() {
+                return;
+            }
+        });
+    }
+
+    /// Manda lo pedido a la ventana de Berners que ya esta abierta. false si no contesta.
+    pub fn enviar_a_la_abierta(pedida: &str) -> bool {
+        use std::io::Write;
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        let ruta = nombre_tuberia();
+        // La principal puede estar atendiendo a otra: se reintenta un momento.
+        for _ in 0..20 {
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&ruta) {
+                // Deja que la otra ventana se ponga delante (Windows solo se lo permite
+                // al programa que abriste tu).
+                let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+                return f.write_all(pedida.as_bytes()).is_ok();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    }
+
     /// true si es la primera ventana normal de Berners abierta con estos datos.
     pub fn primera_ventana() -> bool {
         use windows::Win32::{
             Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
             System::Threading::CreateMutexW,
         };
-        let datos = std::env::var("LOCALAPPDATA").unwrap_or_default().to_lowercase();
-        // Nombre propio para cada carpeta de datos (FNV-1a).
-        let marca = datos.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-        let nombre = windows::core::HSTRING::from(format!("Local\\Berners-{marca:016x}"));
+        let nombre = windows::core::HSTRING::from(format!("Local\\{}", marca()));
         unsafe {
             match CreateMutexW(None, false, &nombre) {
                 // El mutex no se cierra: vive mientras viva Berners.
@@ -1229,9 +1314,22 @@ fn direccion(t: &str) -> Option<String> {
     if host.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return None;
     }
-    let parece_web = host.contains('.') && !host.ends_with('.') && !host.starts_with('.');
-    parece_web.then(|| format!("https://{t}"))
+    if !host.contains('.') || host.ends_with('.') || host.starts_with('.') {
+        return None;
+    }
+    // "node.js" o "main.py" son nombres, no webs: la terminacion tiene que ser
+    // un dominio de verdad. Con "www." o una ruta se acepta cualquiera.
+    let tld = host.rsplit('.').next().unwrap_or("");
+    let explicito = host.starts_with("www.") || minus.len() > host.len() && minus[host.len()..].starts_with('/');
+    let conocido = TLD_CONOCIDOS.split(' ').any(|d| d == tld) || tld.starts_with("xn--");
+    let ambiguo = TLD_AMBIGUOS.split(' ').any(|d| d == tld) && partes.len() == 2;
+    let es_web = explicito && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        || conocido && !ambiguo;
+    es_web.then(|| format!("https://{t}"))
 }
+
+const TLD_CONOCIDOS: &str = "ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg er es et eu fi fj fk fm fo fr ga gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sk sl sm sn so sr ss st su sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw com net org edu gov mil int info biz name pro app dev xyz online site store tech shop blog cloud page link live news art club top vip work wiki fun space website digital agency design studio media email world today network group company solutions services academy center life global zone social games game mobi asia travel jobs museum aero coop cat lat moe icu lol rocks ninja guru tools software systems codes ltd inc llc gg chat bot run new google youtube amazon microsoft apple local lan home internal arpa";
+const TLD_AMBIGUOS: &str = "py rs md sh";
 
 fn codificar(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
@@ -1391,5 +1489,15 @@ mod pruebas {
         assert_eq!(direccion("3.14"), None);
         assert_eq!(direccion("como hacer pan"), None);
         assert_eq!(direccion("youtube"), None);
+        assert_eq!(direccion("node.js"), None);
+        assert_eq!(direccion("main.py"), None);
+        assert_eq!(direccion("archivo.txt"), None);
+        assert_eq!(direccion("socket.io").as_deref(), Some("https://socket.io"));
+        assert_eq!(direccion("allegro.pl").as_deref(), Some("https://allegro.pl"));
+        assert_eq!(direccion("bancolombia.com.co").as_deref(), Some("https://bancolombia.com.co"));
+        assert_eq!(direccion("docs.python.org").as_deref(), Some("https://docs.python.org"));
+        assert_eq!(direccion("www.python.py").as_deref(), Some("https://www.python.py"));
+        assert_eq!(direccion("ejemplo.museum/sala").as_deref(), Some("https://ejemplo.museum/sala"));
+        assert_eq!(direccion("Google.COM").as_deref(), Some("https://Google.COM"));
     }
 }

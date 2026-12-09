@@ -112,6 +112,7 @@ pub fn servir(req: Request<Vec<u8>>, r: RequestAsyncResponder) {
                     if marcado("historial") {
                         let _ = std::fs::remove_file(archivo_historial());
                         let _ = std::fs::remove_file(archivo_sitios());
+                        borrar_cache();
                     }
                     if marcado("permisos") {
                         privacidad::borrar_permisos();
@@ -192,7 +193,11 @@ fn buscar(q: &str, pagina: u32) -> String {
     let Some(clave) = leer_clave() else {
         return redirigir(&url_duckduckgo(q));
     };
-    match consultar(&clave, q, pagina) {
+    let respuesta = match cache_leer(q, pagina) {
+        Some(cuerpo) => interpretar(&cuerpo),
+        None => consultar(&clave, q, pagina),
+    };
+    match respuesta {
         Ok(Respuesta::Resultados(lista, hay_mas)) => pagina_resultados(q, pagina, &lista, hay_mas),
         Ok(Respuesta::ClaveInvalida) => pagina_aviso(
             q,
@@ -226,6 +231,8 @@ fn consultar(clave: &str, q: &str, pagina: u32) -> Result<Respuesta, Box<dyn std
         .query("q", q)
         .query("count", POR_PAGINA.to_string())
         .query("offset", pagina.to_string())
+        .query("search_lang", "es")
+        .query("ui_lang", "es-ES")
         .header("Accept", "application/json")
         .header("X-Subscription-Token", clave)
         .call()?;
@@ -247,7 +254,98 @@ fn consultar(clave: &str, q: &str, pagina: u32) -> Result<Respuesta, Box<dyn std
         };
     }
 
-    interpretar(&cuerpo)
+    let respuesta = interpretar(&cuerpo)?;
+    cache_guardar(q, pagina, &cuerpo);
+    Ok(respuesta)
+}
+
+// --- Cache de resultados ---
+// Recargar una pestaña de resultados o restaurarla al abrir Berners no vuelve
+// a pedir la busqueda a Brave: cada consulta cuenta en el cupo mensual.
+
+const CACHE_HORAS: u64 = 24;
+const CACHE_MAXIMO: usize = 40;
+
+fn carpeta_cache() -> PathBuf {
+    archivo_clave().with_file_name("resultados")
+}
+
+fn clave_cache(q: &str, pagina: u32) -> String {
+    format!("{}\t{pagina}", q.trim().to_lowercase())
+}
+
+fn archivo_cache(clave: &str) -> PathBuf {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in clave.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    carpeta_cache().join(format!("{h:016x}.json"))
+}
+
+fn memoria_cache() -> &'static Mutex<Vec<(String, std::time::Instant, String)>> {
+    static M: OnceLock<Mutex<Vec<(String, std::time::Instant, String)>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn cache_leer(q: &str, pagina: u32) -> Option<String> {
+    let clave = clave_cache(q, pagina);
+    let vida = Duration::from_secs(CACHE_HORAS * 3600);
+    if let Some((_, cuando, cuerpo)) = memoria_cache().lock().ok()?.iter().find(|(c, _, _)| *c == clave) {
+        if cuando.elapsed() < vida {
+            return Some(cuerpo.clone());
+        }
+    }
+    if privacidad::privada() {
+        return None;
+    }
+    let ruta = archivo_cache(&clave);
+    let edad = std::fs::metadata(&ruta).ok()?.modified().ok()?.elapsed().ok()?;
+    if edad > vida {
+        let _ = std::fs::remove_file(&ruta);
+        return None;
+    }
+    let texto = std::fs::read_to_string(&ruta).ok()?;
+    let (cabecera, cuerpo) = texto.split_once('\n')?;
+    (cabecera == clave).then(|| cuerpo.to_string())
+}
+
+fn cache_guardar(q: &str, pagina: u32, cuerpo: &str) {
+    let clave = clave_cache(q, pagina);
+    if let Ok(mut m) = memoria_cache().lock() {
+        m.retain(|(c, _, _)| *c != clave);
+        m.push((clave.clone(), std::time::Instant::now(), cuerpo.to_string()));
+        if m.len() > CACHE_MAXIMO {
+            m.remove(0);
+        }
+    }
+    if privacidad::privada() {
+        return;
+    }
+    let carpeta = carpeta_cache();
+    if std::fs::create_dir_all(&carpeta).is_err() {
+        return;
+    }
+    let _ = std::fs::write(archivo_cache(&clave), format!("{clave}\n{cuerpo}"));
+    // Se quedan solo las mas recientes.
+    let Ok(lectura) = std::fs::read_dir(&carpeta) else { return };
+    let mut archivos: Vec<_> = lectura
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if archivos.len() > CACHE_MAXIMO {
+        archivos.sort();
+        for (_, ruta) in &archivos[..archivos.len() - CACHE_MAXIMO] {
+            let _ = std::fs::remove_file(ruta);
+        }
+    }
+}
+
+fn borrar_cache() {
+    if let Ok(mut m) = memoria_cache().lock() {
+        m.clear();
+    }
+    let _ = std::fs::remove_dir_all(carpeta_cache());
 }
 
 /// Convierte la respuesta JSON de la API en resultados.

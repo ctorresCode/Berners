@@ -220,8 +220,15 @@
     const h = t.split(/[/?#]/)[0].replace(/:\d+$/, '');
     if (/^localhost$/i.test(h) || /^(\d{1,3}\.){3}\d{1,3}$/.test(h)) return true;
     if (/^[\d.]+$/.test(h)) return false; // "3.14" es un numero
-    return h.includes('.') && !h.startsWith('.') && !h.endsWith('.');
+    if (!h.includes('.') || h.startsWith('.') || h.endsWith('.')) return false;
+    // "node.js" o "main.py" son nombres, no webs (igual que en main.rs).
+    const partes = h.toLowerCase().split('.'), tld = partes[partes.length - 1];
+    if (/^www\./i.test(h) || t.slice(h.length).startsWith('/')) return /^[a-z0-9-]{2,}$/.test(tld);
+    if (TLD_AMBIGUOS.has(tld) && partes.length == 2) return false;
+    return TLD_CONOCIDOS.has(tld) || tld.startsWith('xn--');
   }
+  const TLD_CONOCIDOS = new Set('ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg er es et eu fi fj fk fm fo fr ga gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sk sl sm sn so sr ss st su sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw com net org edu gov mil int info biz name pro app dev xyz online site store tech shop blog cloud page link live news art club top vip work wiki fun space website digital agency design studio media email world today network group company solutions services academy center life global zone social games game mobi asia travel jobs museum aero coop cat lat moe icu lol rocks ninja guru tools software systems codes ltd inc llc gg chat bot run new google youtube amazon microsoft apple local lan home internal arpa'.split(' '));
+  const TLD_AMBIGUOS = new Set('py rs md sh'.split(' '));
   // Sugerencias: lo escrito va normal y lo que se completa en negrita (como Google y Brave).
   function completado(texto, e) {
     const p = e.trim().toLowerCase();
