@@ -1,0 +1,978 @@
+// Berners: un navegador minimo, pensado para consumir la menor RAM posible.
+// En honor a Tim Berners-Lee, creador de la World Wide Web.
+//
+// Como ahorra memoria:
+//  - Usa el motor WebView2 que ya viene con Windows (no carga un Chromium extra).
+//  - Opciones del motor para reducir procesos y servicios en segundo plano.
+//  - Bloquea anuncios y rastreadores (lo que mas RAM gasta en las webs).
+//  - Sin GPU por defecto y un unico proceso para dibujar las paginas.
+//  - Pestanas dormidas: las que no miras liberan memoria al momento, y si pasan
+//    15 minutos sin usarse se "descartan" (solo queda su direccion y su miniatura).
+//  - Al minimizar, le pide al motor que libere toda la memoria que pueda.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod buscador;
+
+use std::time::{Duration, Instant};
+
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Icon, Window, WindowBuilder},
+};
+use wry::{
+    MemoryUsageLevel, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtWindows, WebViewExtWindows, http::Request,
+};
+
+const INICIO: &str = "http://berners.localhost/";
+const ALTO_BARRA: f64 = 40.0;
+/// Una pestana que no miras durante este tiempo se descarta para liberar su memoria.
+const DESCARTAR_TRAS: Duration = Duration::from_secs(15 * 60);
+/// Cada cuanto se revisan las pestanas dormidas.
+const REPASO: Duration = Duration::from_secs(60);
+
+const HTML_INICIO: &str = include_str!("../assets/inicio.html");
+const HTML_BARRA: &str = include_str!("../assets/barra.html");
+const LOGO: &[u8] = include_bytes!("../assets/logo.png");
+
+// Opciones del motor para gastar menos memoria. Todas las vistas (barra y pestanas)
+// usan exactamente las mismas, asi comparten un unico proceso del navegador.
+// Medido en es.wikipedia.org: 281 MB con la configuracion normal -> 161 MB con esta.
+const ARGS_MOTOR: &str = concat!(
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,",
+    "BackForwardCache,SpareRendererForSitePerProcess,IsolateOrigins,site-per-process,",
+    "Translate,MediaRouter,OptimizationHints,AutofillServerCommunication ",
+    "--disable-site-isolation-trials ",
+    "--enable-features=NetworkServiceInProcess2 ",
+    "--renderer-process-limit=1 ",
+    "--disable-background-networking ",
+    "--disable-component-update ",
+    "--disable-sync ",
+    "--disable-default-apps ",
+    "--disable-breakpad ",
+    "--no-pings ",
+    "--metrics-recording-only"
+);
+
+// Dominios de anuncios y rastreo que se bloquean.
+const BLOQUEADOS: &[&str] = &[
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+    "google-analytics.com", "googletagmanager.com", "googletagservices.com",
+    "adservice.google.com", "amazon-adsystem.com", "adnxs.com", "adsrvr.org",
+    "criteo.com", "criteo.net", "taboola.com", "outbrain.com",
+    "scorecardresearch.com", "quantserve.com", "moatads.com",
+    "rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com",
+    "advertising.com", "smartadserver.com", "yieldmo.com", "33across.com",
+    "teads.tv", "adform.net", "bidswitch.net", "sharethrough.com",
+    "media.net", "zedo.com", "popads.net", "propellerads.com", "exoclick.com",
+    "hotjar.com", "mouseflow.com", "connect.facebook.net", "ads-twitter.com",
+    "ads.linkedin.com", "analytics.tiktok.com", "bat.bing.com", "clarity.ms",
+    "chartbeat.com", "adsafeprotected.com", "doubleverify.com",
+    "serving-sys.com", "2mdn.net", "mgid.com", "revcontent.com",
+    "adcolony.com", "applovin.com", "unityads.unity3d.com", "onesignal.com",
+    "pushwoosh.com", "mc.yandex.ru",
+];
+
+/// Atajos de teclado (funcionan en cualquier web y en la barra).
+#[derive(Clone, Copy)]
+enum Atajo {
+    /// Ctrl+L
+    Barra,
+    /// Ctrl+T
+    Nueva,
+    /// Ctrl+W
+    Cerrar,
+    /// Ctrl+Tab
+    Pestanas,
+}
+
+enum Evento {
+    Url(u32, String),
+    Titulo(u32, String),
+    Cargando(u32, bool),
+    /// Una pagina termino de cargar (para recordar los sitios visitados).
+    Cargada(u32, String),
+    /// Una web pidio abrir una ventana nueva: se abre en otra pestana.
+    Abrir(String),
+    /// Mensaje de la barra (botones, direccion escrita, vista de pestanas...).
+    Barra(String),
+    /// La barra pide crecer para mostrar sus sugerencias.
+    AltoBarra(ListaBarra),
+    Atajo(Atajo),
+    /// Captura de una pestana (JPEG) para su miniatura.
+    Miniatura(u32, Option<Vec<u8>>),
+}
+
+/// Donde esta la lista de sugerencias de la barra (en pixeles CSS).
+#[derive(Clone, Copy, Default)]
+struct ListaBarra {
+    fondo: f64,
+    izquierda: f64,
+    ancho: f64,
+}
+
+impl ListaBarra {
+    /// "alto:fondo;izquierda;ancho"  o  "alto:0"
+    fn leer(texto: &str) -> Self {
+        let mut n = texto.split(';').map(|v| v.parse::<f64>().unwrap_or(0.0));
+        ListaBarra {
+            fondo: n.next().unwrap_or(0.0),
+            izquierda: n.next().unwrap_or(0.0),
+            ancho: n.next().unwrap_or(0.0),
+        }
+    }
+}
+
+struct Pestana {
+    id: u32,
+    /// None = pestana descartada (dormida del todo): se vuelve a cargar al abrirla.
+    vista: Option<WebView>,
+    url: String,
+    titulo: String,
+    cargando: bool,
+    /// Desde cuando no la miras (None = es la que estas viendo).
+    oculta_desde: Option<Instant>,
+}
+
+struct Navegador {
+    ventana: Window,
+    barra: WebView,
+    contexto: WebContext,
+    args_motor: String,
+    proxy: EventLoopProxy<Evento>,
+    pestanas: Vec<Pestana>,
+    activa: usize,
+    siguiente_id: u32,
+    lista_barra: ListaBarra,
+    /// Se esta mostrando la vista de todas las pestanas.
+    en_vista: bool,
+    minimizada: bool,
+    ultimo_repaso: Instant,
+}
+
+fn main() {
+    let event_loop = EventLoopBuilder::<Evento>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let ventana = WindowBuilder::new()
+        .with_title("Berners")
+        .with_inner_size(LogicalSize::new(1200.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(420.0, 300.0))
+        .with_window_icon(icono())
+        .build(&event_loop)
+        .expect("no se pudo crear la ventana");
+
+    let datos = std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("Berners"));
+    let mut contexto = WebContext::new(datos);
+
+    // Sin GPU se ahorran ~100 MB (dibuja el procesador). "berners.exe --gpu" la activa.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let usar_gpu = args.iter().any(|a| a == "--gpu");
+    let texto: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(|a| a.as_str()).collect();
+    let url_inicial = resolver(&texto.join(" "));
+    let args_motor = if usar_gpu { ARGS_MOTOR.to_string() } else { format!("{ARGS_MOTOR} --disable-gpu") };
+
+    // --- Barra de direcciones (tambien dibuja la vista de pestanas) ---
+    let (barra_rect, _) = medidas(&ventana);
+    let p = proxy.clone();
+    let barra = WebViewBuilder::new_with_web_context(&mut contexto)
+        .with_additional_browser_args(args_motor.as_str())
+        .with_bounds(barra_rect)
+        .with_asynchronous_custom_protocol("berners".into(), |_id, req, resp| buscador::servir(req, resp))
+        .with_url(format!("{INICIO}barra"))
+        .with_default_context_menus(false)
+        .with_hotkeys_zoom(false)
+        .with_ipc_handler(move |req: Request<String>| {
+            let msg = req.into_body();
+            let ev = match msg.strip_prefix("alto:") {
+                Some(alto) => Evento::AltoBarra(ListaBarra::leer(alto)),
+                None => Evento::Barra(msg),
+            };
+            let _ = p.send_event(ev);
+        })
+        .build_as_child(&ventana)
+        .expect("no se pudo crear la barra");
+    motor::atajos(&barra, proxy.clone());
+
+    let mut nav = Navegador {
+        ventana,
+        barra,
+        contexto,
+        args_motor,
+        proxy,
+        pestanas: Vec::new(),
+        activa: 0,
+        siguiente_id: 1,
+        lista_barra: ListaBarra::default(),
+        en_vista: false,
+        minimizada: false,
+        ultimo_repaso: Instant::now(),
+    };
+    nav.nueva_pestana(&url_inicial);
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + REPASO);
+        if nav.ultimo_repaso.elapsed() >= REPASO {
+            nav.repasar();
+        }
+
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::WindowEvent { event: WindowEvent::Resized(tam), .. } => {
+                nav.redimensionar(tam.width == 0 || tam.height == 0);
+            }
+            Event::UserEvent(ev) => nav.atender(ev),
+            _ => {}
+        }
+    });
+}
+
+impl Navegador {
+    fn atender(&mut self, ev: Evento) {
+        match ev {
+            Evento::Url(id, url) => {
+                let Some(i) = self.indice(id) else { return };
+                // El titulo no se borra aqui: con las redirecciones (youtube.com -> www.youtube.com)
+                // llega antes que la direccion final. Cada pagina nueva envia el suyo.
+                self.pestanas[i].url = url;
+                if i == self.activa {
+                    self.mostrar_estado();
+                }
+            }
+            Evento::Titulo(id, t) => {
+                let Some(i) = self.indice(id) else { return };
+                let t = t.trim().to_string();
+                buscador::titular_visita(&self.pestanas[i].url, &t);
+                self.pestanas[i].titulo = t;
+                if i == self.activa {
+                    self.mostrar_estado();
+                }
+            }
+            Evento::Cargando(id, b) => {
+                let Some(i) = self.indice(id) else { return };
+                self.pestanas[i].cargando = b;
+                if i == self.activa {
+                    let _ = self.barra.evaluate_script(&format!("setLoading({b})"));
+                }
+            }
+            Evento::Cargada(id, url) => {
+                if let Some(i) = self.indice(id) {
+                    buscador::registrar_visita(&url, &self.pestanas[i].titulo);
+                }
+            }
+            Evento::Abrir(url) => {
+                self.cerrar_vista();
+                self.nueva_pestana(&url);
+            }
+            Evento::AltoBarra(lista) => {
+                self.lista_barra = lista;
+                self.colocar_barra();
+            }
+            Evento::Miniatura(id, datos) => {
+                if let Some(jpeg) = datos {
+                    let js = format!("miniatura({id}, 'data:image/jpeg;base64,{}')", motor::base64(&jpeg));
+                    let _ = self.barra.evaluate_script(&js);
+                }
+                // La pestana que acabas de dejar ya tiene su miniatura: ahora se esconde y duerme.
+                if let Some(i) = self.indice(id) {
+                    if i != self.activa {
+                        self.dormir(i);
+                    }
+                }
+            }
+            Evento::Atajo(a) => match a {
+                Atajo::Barra => {
+                    let _ = self.barra.focus();
+                    let _ = self.barra.evaluate_script("focusUrl()");
+                }
+                Atajo::Nueva => {
+                    self.cerrar_vista();
+                    self.nueva_pestana(INICIO);
+                }
+                Atajo::Cerrar => self.cerrar_pestana(self.activa),
+                Atajo::Pestanas => self.alternar_vista(),
+            },
+            Evento::Barra(msg) => self.mensaje_barra(&msg),
+        }
+    }
+
+    fn mensaje_barra(&mut self, msg: &str) {
+        match msg {
+            "pestanas" => return self.alternar_vista(),
+            "salir" => {
+                self.cerrar_vista();
+                self.enfocar_pagina();
+                return;
+            }
+            "nueva" => {
+                self.cerrar_vista();
+                return self.nueva_pestana(INICIO);
+            }
+            _ => {}
+        }
+        if let Some(id) = msg.strip_prefix("tab:").and_then(|v| v.parse().ok()) {
+            if let Some(i) = self.indice(id) {
+                self.cerrar_vista();
+                self.activar(i);
+            }
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("cerrar:").and_then(|v| v.parse().ok()) {
+            if let Some(i) = self.indice(id) {
+                self.cerrar_pestana(i);
+            }
+            return;
+        }
+
+        // Acciones sobre la pestana que estas viendo.
+        self.cerrar_vista();
+        let Some(vista) = self.pestanas[self.activa].vista.as_ref() else { return };
+        match msg {
+            "back" => { let _ = vista.evaluate_script("history.back()"); }
+            "forward" => { let _ = vista.evaluate_script("history.forward()"); }
+            "reload" => { let _ = vista.reload(); }
+            "home" => { let _ = vista.load_url(INICIO); }
+            m if m.starts_with("go:") => { let _ = vista.load_url(&resolver(&m[3..])); }
+            _ => {}
+        }
+        let _ = vista.focus();
+    }
+
+    fn indice(&self, id: u32) -> Option<usize> {
+        self.pestanas.iter().position(|p| p.id == id)
+    }
+
+    /// Crea el WebView de una pestana (al abrirla o al despertar una descartada).
+    fn crear_vista(&mut self, id: u32, url: &str) -> WebView {
+        let (_, rect) = medidas(&self.ventana);
+        let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+        let vista = WebViewBuilder::new_with_web_context(&mut self.contexto)
+            .with_additional_browser_args(self.args_motor.as_str())
+            .with_bounds(rect)
+            .with_asynchronous_custom_protocol("berners".into(), |_id, req, resp| buscador::servir(req, resp))
+            .with_url(url)
+            .with_focused(true)
+            .with_on_page_load_handler(move |ev, url| {
+                let cargando = matches!(ev, PageLoadEvent::Started);
+                let _ = p1.send_event(Evento::Cargando(id, cargando));
+                if !cargando {
+                    let _ = p1.send_event(Evento::Cargada(id, url.clone()));
+                }
+                let _ = p1.send_event(Evento::Url(id, url));
+            })
+            .with_document_title_changed_handler(move |t| {
+                let _ = p2.send_event(Evento::Titulo(id, t));
+            })
+            .with_new_window_req_handler(move |url, _| {
+                let _ = p3.send_event(Evento::Abrir(url));
+                NewWindowResponse::Deny
+            })
+            .build_as_child(&self.ventana)
+            .expect("no se pudo crear la pestana");
+        let _ = bloqueador::instalar(&vista);
+        motor::atajos(&vista, p4);
+        vista
+    }
+
+    fn nueva_pestana(&mut self, url: &str) {
+        let id = self.siguiente_id;
+        self.siguiente_id += 1;
+        let vista = self.crear_vista(id, url);
+        self.pestanas.push(Pestana {
+            id,
+            vista: Some(vista),
+            url: url.to_string(),
+            titulo: String::new(),
+            cargando: true,
+            oculta_desde: None,
+        });
+        let i = self.pestanas.len() - 1;
+        self.activar(i);
+    }
+
+    /// Pasa a ver la pestana i. La anterior se queda debajo hasta tener su miniatura y luego duerme.
+    fn activar(&mut self, i: usize) {
+        let anterior = self.activa;
+        self.activa = i;
+
+        if anterior != i {
+            if let Some(vista) = self.pestanas.get(anterior).and_then(|p| p.vista.as_ref()) {
+                let id = self.pestanas[anterior].id;
+                let proxy = self.proxy.clone();
+                motor::capturar(vista, move |datos| {
+                    let _ = proxy.send_event(Evento::Miniatura(id, datos));
+                });
+            }
+        }
+
+        if self.pestanas[i].vista.is_none() {
+            // Estaba descartada: se vuelve a cargar donde estaba.
+            let (id, url) = (self.pestanas[i].id, self.pestanas[i].url.clone());
+            let vista = self.crear_vista(id, &url);
+            self.pestanas[i].vista = Some(vista);
+        }
+        let (_, rect) = medidas(&self.ventana);
+        let p = &mut self.pestanas[i];
+        p.oculta_desde = None;
+        if let Some(vista) = p.vista.as_ref() {
+            let _ = vista.set_bounds(rect);
+            let _ = vista.set_visible(true);
+            let _ = vista.set_memory_usage_level(MemoryUsageLevel::Normal);
+            if self.en_vista {
+                // Con la vista de pestanas abierta, la pagina va DETRAS de ella:
+                // asi no aparece de golpe por encima (el "flash" al cerrar una pestana).
+                motor::poner_debajo(vista.hwnd(), self.barra.hwnd());
+            } else {
+                motor::traer_al_frente(vista.hwnd());
+                let _ = vista.focus();
+            }
+        }
+        self.colocar_barra();
+        self.mostrar_estado();
+    }
+
+    /// Esconde una pestana que no estas mirando y le pide liberar memoria.
+    fn dormir(&mut self, i: usize) {
+        let p = &mut self.pestanas[i];
+        if let Some(vista) = p.vista.as_ref() {
+            let _ = vista.set_visible(false);
+            let _ = vista.set_memory_usage_level(MemoryUsageLevel::Low);
+        }
+        if p.oculta_desde.is_none() {
+            p.oculta_desde = Some(Instant::now());
+        }
+    }
+
+    fn cerrar_pestana(&mut self, i: usize) {
+        if i >= self.pestanas.len() {
+            return;
+        }
+        self.pestanas.remove(i); // al soltar el WebView se libera su memoria
+        if self.pestanas.is_empty() {
+            self.activa = 0;
+            self.nueva_pestana(INICIO);
+        } else if i == self.activa {
+            // Se pasa a la de al lado (sin capturar la que ya no existe).
+            self.activa = usize::MAX;
+            self.activar(i.min(self.pestanas.len() - 1));
+        } else if i < self.activa {
+            self.activa -= 1;
+        }
+        self.mostrar_estado();
+        if self.en_vista {
+            self.enviar_vista();
+        }
+    }
+
+    /// Cada minuto: las pestanas que llevan mucho sin mirarse se descartan (salvo si suenan).
+    fn repasar(&mut self) {
+        self.ultimo_repaso = Instant::now();
+        for (i, p) in self.pestanas.iter_mut().enumerate() {
+            if i == self.activa {
+                continue;
+            }
+            let vieja = p.oculta_desde.is_some_and(|t| t.elapsed() >= DESCARTAR_TRAS);
+            if vieja && p.vista.as_ref().is_some_and(|v| !motor::suena(v)) {
+                p.vista = None;
+            }
+        }
+    }
+
+    fn alternar_vista(&mut self) {
+        if self.en_vista {
+            self.cerrar_vista();
+            self.enfocar_pagina();
+        } else {
+            self.abrir_vista();
+        }
+    }
+
+    fn abrir_vista(&mut self) {
+        // Miniatura fresca de la pestana actual.
+        if let Some(vista) = self.pestanas[self.activa].vista.as_ref() {
+            let id = self.pestanas[self.activa].id;
+            let proxy = self.proxy.clone();
+            motor::capturar(vista, move |datos| {
+                let _ = proxy.send_event(Evento::Miniatura(id, datos));
+            });
+        }
+        self.en_vista = true;
+        self.poner_titulo();
+        self.enviar_vista();
+        self.colocar_barra();
+        let _ = self.barra.focus();
+    }
+
+    fn cerrar_vista(&mut self) {
+        if !self.en_vista {
+            return;
+        }
+        self.en_vista = false;
+        self.poner_titulo();
+        let _ = self.barra.evaluate_script("ocultarPestanas()");
+        self.colocar_barra();
+    }
+
+    fn enviar_vista(&self) {
+        let lista: Vec<serde_json::Value> = self
+            .pestanas
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                serde_json::json!({
+                    "id": p.id,
+                    "titulo": titulo_visible(p),
+                    "url": if p.url.starts_with(INICIO) { "" } else { p.url.as_str() },
+                    "activa": i == self.activa,
+                })
+            })
+            .collect();
+        let _ = self
+            .barra
+            .evaluate_script(&format!("mostrarPestanas({})", serde_json::Value::from(lista)));
+    }
+
+    fn enfocar_pagina(&self) {
+        if let Some(vista) = self.pestanas.get(self.activa).and_then(|p| p.vista.as_ref()) {
+            let _ = vista.focus();
+        }
+    }
+
+    /// Barra de direcciones, titulo de la ventana y contador segun la pestana actual.
+    fn mostrar_estado(&self) {
+        let Some(p) = self.pestanas.get(self.activa) else { return };
+        let mostrar = match p.url.strip_prefix(INICIO) {
+            // En los resultados de Berners la barra muestra lo que buscaste.
+            Some(resto) if resto.starts_with("buscar?") => resto["buscar?".len()..]
+                .split('&')
+                .find_map(|v| v.strip_prefix("q="))
+                .map(decodificar)
+                .unwrap_or_default(),
+            Some(_) => String::new(),
+            None => p.url.clone(),
+        };
+        let _ = self.barra.evaluate_script(&format!(
+            "setUrl({});setLoading({});setPestanas({})",
+            texto_js(&mostrar),
+            p.cargando,
+            self.pestanas.len()
+        ));
+        self.poner_titulo();
+    }
+
+    /// Titulo de la ventana: el de la pagina activa, o solo "Berners" con la vista de pestanas abierta.
+    fn poner_titulo(&self) {
+        let Some(p) = self.pestanas.get(self.activa) else { return };
+        let t = titulo_visible(p);
+        if self.en_vista || t == "Berners" {
+            self.ventana.set_title("Berners");
+        } else {
+            self.ventana.set_title(&format!("{t} - Berners"));
+        }
+    }
+
+    fn redimensionar(&mut self, minimizada: bool) {
+        if minimizada != self.minimizada {
+            self.minimizada = minimizada;
+            let nivel = if minimizada { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal };
+            let _ = self.barra.set_memory_usage_level(nivel);
+            if let Some(vista) = self.pestanas[self.activa].vista.as_ref() {
+                let _ = vista.set_memory_usage_level(nivel);
+            }
+        }
+        if !self.minimizada {
+            let (_, rect) = medidas(&self.ventana);
+            for vista in self.pestanas.iter().filter_map(|p| p.vista.as_ref()) {
+                let _ = vista.set_bounds(rect);
+            }
+            self.colocar_barra();
+        }
+    }
+
+    /// Coloca la barra. Con sugerencias abiertas crece hacia abajo por encima de la pagina,
+    /// recortada con la forma de la lista. En la vista de pestanas ocupa toda la ventana.
+    fn colocar_barra(&self) {
+        use windows::Win32::Graphics::Gdi::{
+            CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HGDIOBJ, RGN_OR, SetWindowRgn,
+        };
+        let (mut rect, _) = medidas(&self.ventana);
+        let hwnd = self.barra.hwnd();
+        let escala = self.ventana.scale_factor();
+        let tam = self.ventana.inner_size().to_logical::<f64>(escala);
+
+        if self.en_vista {
+            unsafe {
+                SetWindowRgn(hwnd, None, true);
+            }
+            rect.size = LogicalSize::new(tam.width, tam.height).into();
+            let _ = self.barra.set_bounds(rect);
+            motor::traer_al_frente(hwnd);
+            return;
+        }
+
+        let lista = self.lista_barra;
+        if lista.fondo <= ALTO_BARRA {
+            unsafe {
+                SetWindowRgn(hwnd, None, true);
+            }
+            let _ = self.barra.set_bounds(rect);
+            return;
+        }
+
+        let fondo = lista.fondo.min(tam.height);
+        rect.size = LogicalSize::new(tam.width, fondo).into();
+        // Forma visible = la fila de la barra + la lista (con las esquinas de abajo redondeadas).
+        let px = |v: f64| (v * escala).round() as i32;
+        unsafe {
+            let fila = CreateRectRgn(0, 0, px(tam.width), px(ALTO_BARRA));
+            let radio = px(30.0);
+            let caja = CreateRoundRectRgn(
+                px(lista.izquierda),
+                0,
+                px(lista.izquierda + lista.ancho) + 1,
+                px(fondo) + 1,
+                radio,
+                radio,
+            );
+            CombineRgn(Some(fila), Some(fila), Some(caja), RGN_OR);
+            let _ = DeleteObject(HGDIOBJ(caja.0));
+            // Windows se queda con la region "fila": no hay que borrarla.
+            SetWindowRgn(hwnd, Some(fila), true);
+        }
+        let _ = self.barra.set_bounds(rect);
+        motor::traer_al_frente(hwnd);
+    }
+}
+
+/// Nombre de una pestana para mostrarlo (titulo, o la direccion si aun no tiene).
+fn titulo_visible(p: &Pestana) -> String {
+    let t = p.titulo.trim();
+    if p.url.starts_with(INICIO) && (t.is_empty() || t == "Berners" || t.starts_with(INICIO)) {
+        return "Berners".into();
+    }
+    if !t.is_empty() {
+        return t.to_string();
+    }
+    let sin_esquema = p.url.split_once("://").map(|(_, r)| r).unwrap_or(&p.url);
+    sin_esquema.split(['/', '?', '#']).next().unwrap_or("Nueva pestaña").to_string()
+}
+
+/// Posicion de la barra y de la pagina dentro de la ventana.
+fn medidas(ventana: &Window) -> (Rect, Rect) {
+    let tam = ventana.inner_size().to_logical::<f64>(ventana.scale_factor());
+    let barra = Rect {
+        position: LogicalPosition::new(0.0, 0.0).into(),
+        size: LogicalSize::new(tam.width, ALTO_BARRA).into(),
+    };
+    let pagina = Rect {
+        position: LogicalPosition::new(0.0, ALTO_BARRA).into(),
+        size: LogicalSize::new(tam.width, (tam.height - ALTO_BARRA).max(0.0)).into(),
+    };
+    (barra, pagina)
+}
+
+mod motor {
+    //! Funciones de WebView2 que wry no trae: atajos de teclado, miniaturas y audio.
+    use super::{Atajo, Evento};
+    use std::{cell::RefCell, rc::Rc};
+    use tao::event_loop::EventLoopProxy;
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
+        Microsoft::Web::WebView2::Win32::*,
+    };
+    use windows::Win32::{
+        Foundation::{HGLOBAL, HWND},
+        System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal},
+        UI::{
+            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL},
+            WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos},
+        },
+    };
+    use windows::core::{BOOL, Interface};
+    use wry::{WebView, WebViewExtWindows};
+
+    /// Ctrl+L, Ctrl+T, Ctrl+W y Ctrl+Tab. Los atiende el motor, asi ninguna web puede imitarlos.
+    pub fn atajos(wv: &WebView, proxy: EventLoopProxy<Evento>) {
+        let mut token = 0i64;
+        let manejador = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut tipo = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            unsafe { args.KeyEventKind(&mut tipo)? };
+            if tipo != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                return Ok(());
+            }
+            if unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0 {
+                return Ok(());
+            }
+            let mut tecla = 0u32;
+            unsafe { args.VirtualKey(&mut tecla)? };
+            let atajo = match tecla {
+                0x4C => Atajo::Barra,    // L
+                0x54 => Atajo::Nueva,    // T
+                0x57 => Atajo::Cerrar,   // W
+                0x09 => Atajo::Pestanas, // Tab
+                _ => return Ok(()),
+            };
+            unsafe { args.SetHandled(true)? };
+            let _ = proxy.send_event(Evento::Atajo(atajo));
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv.controller().add_AcceleratorKeyPressed(&manejador, &mut token);
+        }
+    }
+
+    /// Hace una foto (JPEG) de la pagina para la vista de pestanas.
+    pub fn capturar(wv: &WebView, listo: impl FnOnce(Option<Vec<u8>>) + 'static) {
+        let listo: Rc<RefCell<Option<Box<dyn FnOnce(Option<Vec<u8>>)>>>> =
+            Rc::new(RefCell::new(Some(Box::new(listo))));
+        let avisar = {
+            let listo = listo.clone();
+            move |datos| {
+                if let Some(f) = listo.borrow_mut().take() {
+                    f(datos);
+                }
+            }
+        };
+        let resultado = unsafe {
+            CreateStreamOnHGlobal(HGLOBAL::default(), true).and_then(|stream| {
+                let s = stream.clone();
+                let avisar = avisar.clone();
+                wv.webview().CapturePreview(
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                    &stream,
+                    &CapturePreviewCompletedHandler::create(Box::new(move |r| {
+                        avisar(if r.is_ok() { leer(&s) } else { None });
+                        Ok(())
+                    })),
+                )
+            })
+        };
+        if resultado.is_err() {
+            avisar(None);
+        }
+    }
+
+    fn leer(s: &IStream) -> Option<Vec<u8>> {
+        unsafe {
+            s.Seek(0, STREAM_SEEK_SET, None).ok()?;
+            let mut info = STATSTG::default();
+            s.Stat(&mut info, STATFLAG_NONAME).ok()?;
+            let mut datos = vec![0u8; info.cbSize as usize];
+            let mut leidos = 0u32;
+            s.Read(datos.as_mut_ptr() as _, datos.len() as u32, Some(&mut leidos)).ok().ok()?;
+            datos.truncate(leidos as usize);
+            (!datos.is_empty()).then_some(datos)
+        }
+    }
+
+    /// Si la pestana esta sonando (musica, video...) no se descarta.
+    pub fn suena(wv: &WebView) -> bool {
+        let mut valor = BOOL::default();
+        wv.webview()
+            .cast::<ICoreWebView2_8>()
+            .ok()
+            .and_then(|w| unsafe { w.IsDocumentPlayingAudio(&mut valor) }.ok())
+            .map(|_| valor.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Pone una vista justo debajo de otra (sin pasar nunca por delante).
+    pub fn poner_debajo(hwnd: HWND, encima: HWND) {
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(encima), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    /// Pone una vista por delante de las demas.
+    pub fn traer_al_frente(hwnd: HWND) {
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    pub fn base64(datos: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(datos.len().div_ceil(3) * 4);
+        for c in datos.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            out.push(T[(n >> 18) as usize & 63] as char);
+            out.push(T[(n >> 12) as usize & 63] as char);
+            out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        }
+        out
+    }
+}
+
+/// Convierte lo que escribe el usuario en una direccion: o es una web, o es una busqueda.
+fn resolver(entrada: &str) -> String {
+    let t = entrada.trim();
+    if t.is_empty() {
+        return INICIO.to_string();
+    }
+    direccion(t).unwrap_or_else(|| format!("{INICIO}buscar?q={}", codificar(t)))
+}
+
+/// Si el texto parece una direccion web, la devuelve completa.
+fn direccion(t: &str) -> Option<String> {
+    let t = t.trim();
+    let minus = t.to_ascii_lowercase();
+    if ["http://", "https://", "file:///", "about:", "edge:"].iter().any(|s| minus.starts_with(s)) {
+        return Some(t.to_string());
+    }
+    let parece_web = !t.contains(char::is_whitespace)
+        && (minus.starts_with("localhost")
+            || (t.contains('.') && !t.ends_with('.') && !t.starts_with('.')));
+    parece_web.then(|| format!("https://{t}"))
+}
+
+fn codificar(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn decodificar(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                let hex = |c: u8| (c as char).to_digit(16);
+                match (hex(b[i + 1]), hex(b[i + 2])) {
+                    (Some(a), Some(z)) => { out.push((a * 16 + z) as u8); i += 2; }
+                    _ => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Texto seguro para meter dentro de JavaScript.
+fn texto_js(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\u003c"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Icono sencillo: una "B" negra sobre blanco, dibujada en codigo (sin archivos extra).
+fn icono() -> Option<Icon> {
+    const N: u32 = 32;
+    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
+    for y in 0..N {
+        for x in 0..N {
+            let borde = x < 2 || y < 2 || x >= N - 2 || y >= N - 2;
+            let palo = (9..13).contains(&x) && (6..26).contains(&y);
+            let curva = |cy: i32, r: f32| {
+                let dx = x as f32 - 13.0;
+                let dy = y as f32 - cy as f32;
+                let d = (dx * dx + dy * dy).sqrt();
+                x >= 12 && d <= r && d >= r - 4.0
+            };
+            let negro = borde || palo || curva(11, 6.0) || curva(20, 7.0);
+            let v = if negro { 17 } else { 255 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    Icon::from_rgba(rgba, N, N).ok()
+}
+
+mod bloqueador {
+    //! Bloquea anuncios y rastreadores antes de que se descarguen.
+    use super::BLOQUEADOS;
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::*, WebResourceRequestedEventHandler, take_pwstr,
+    };
+    use windows::core::{HSTRING, Interface, PWSTR};
+    use wry::{WebView, WebViewExtWindows};
+
+    pub fn instalar(wv: &WebView) -> windows::core::Result<()> {
+        let core = wv.webview();
+        let env = wv.environment();
+        unsafe {
+            // Prevencion de rastreo estricta que trae el propio motor.
+            if let Ok(c13) = core.cast::<ICoreWebView2_13>() {
+                if let Ok(perfil) = c13.Profile() {
+                    if let Ok(p3) = perfil.cast::<ICoreWebView2Profile3>() {
+                        let _ = p3.SetPreferredTrackingPreventionLevel(
+                            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+                        );
+                    }
+                }
+            }
+
+            // Solo las peticiones a estos dominios pasan por nuestro codigo:
+            // el resto de la navegacion no paga ningun coste extra.
+            for d in BLOQUEADOS.iter() {
+                for patron in [format!("*://*.{d}/*"), format!("*://{d}/*")] {
+                    core.AddWebResourceRequestedFilter(
+                        &HSTRING::from(patron),
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    )?;
+                }
+            }
+
+            let mut token = 0i64;
+            core.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if bloqueado(&uri) {
+                        let r = env.CreateWebResourceResponse(
+                            None,
+                            403,
+                            &HSTRING::from("Bloqueado"),
+                            &HSTRING::new(),
+                        )?;
+                        args.SetResponse(&r)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn bloqueado(uri: &str) -> bool {
+        let sin_esquema = uri.split_once("://").map(|(_, r)| r).unwrap_or(uri);
+        let autoridad = sin_esquema.split(['/', '?', '#']).next().unwrap_or("");
+        let host = autoridad.rsplit('@').next().unwrap_or("");
+        let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+        BLOQUEADOS.iter().any(|d| {
+            host == *d || host.ends_with(&format!(".{d}"))
+        })
+    }
+}
+

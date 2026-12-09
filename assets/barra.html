@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { overflow: hidden; background: #f4f4f2; font: 14px system-ui, "Segoe UI", sans-serif; user-select: none; }
+  #fila { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: #f4f4f2; border-bottom: 1px solid #d8d8d4; }
+  button { width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent; color: #222; font-size: 16px; cursor: pointer; }
+  button:hover { background: #e2e2de; }
+  /* Iconos de linea (Lucide): mismo grosor y color que el texto */
+  svg.i { display: block; width: 17px; height: 17px; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  /* Barra centrada y con un ancho comodo (como Brave), no de lado a lado */
+  form { flex: 0 1 900px; margin: 0 auto; }
+  input { width: 100%; height: 30px; padding: 0 12px; border: 1px solid #d0d0cb; border-radius: 15px; background: #fff; font: inherit; color: #111; outline: none; }
+  input:focus { border-color: #111; }
+  body.abierto input { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: #e4e4e0; }
+  #carga { width: 8px; height: 8px; border-radius: 50%; background: transparent; margin-left: 4px; }
+  body.cargando #carga { background: #111; animation: p 0.8s infinite alternate; }
+  @keyframes p { to { opacity: 0.2; } }
+
+  /* Lista de sugerencias: cae justo debajo de la barra y con su mismo ancho.
+     Berners recorta la ventana con esta forma, asi el resto de la pagina sigue visible. */
+  #lista { display: none; position: absolute; top: 35px; padding: 4px 0 10px; background: #fff;
+    border: 1px solid #111; border-top: 0; border-radius: 0 0 15px 15px; }
+  body.abierto #lista { display: block; }
+  .it { display: flex; align-items: center; gap: 12px; height: 34px; margin: 0 6px; padding: 0 6px 0 8px; border-radius: 8px; cursor: pointer; color: #222; }
+  .it.sel, .it:hover { background: #efefed; }
+  .it > svg.i { flex: none; width: 16px; height: 16px; margin: 0; color: #8a8a8a; }
+  .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+  .t b, .s b { font-weight: 600; }
+  .s { margin-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #777; flex: 1 1 0; min-width: 0; }
+  .sitio .s { color: #1a5fb4; }
+  .hist .t { color: #681da8; }
+  .x svg.i, .pie button svg.i { width: 14px; height: 14px; }
+  .x { flex: none; width: 26px; height: 26px; font-size: 12px; color: #999; visibility: hidden; }
+  .it:hover .x, .it.sel .x { visibility: visible; }
+  .x:hover { color: #111; background: #e2e2de; }
+
+  /* Boton de pestanas (4 cuadritos + numero) */
+  #tabs { width: auto; min-width: 30px; padding: 0 7px; display: flex; align-items: center; gap: 5px; }
+  #tabs svg.i { width: 16px; height: 16px; margin: 0; }
+  #num { font-size: 12px; font-weight: 600; }
+  body.vista #tabs { background: #111; color: #fff; }
+
+  /* Vista de todas las pestanas, como en el movil */
+  #vista { display: none; position: absolute; top: 40px; left: 0; right: 0; bottom: 0; overflow: auto; background: #ececea; padding: 22px 28px 40px; }
+  body.vista #vista { display: block; }
+  #lista { z-index: 2; }
+  .cab { max-width: 1200px; margin: 0 auto 16px; color: #444; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  .cab small { color: #888; font-size: 12px; }
+  .rejilla { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; max-width: 1200px; margin: 0 auto; }
+  .tarjeta { background: #fff; border-radius: 12px; overflow: hidden; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.14); outline: 2px solid transparent; outline-offset: 2px; transition: transform .12s, box-shadow .12s; }
+  .tarjeta:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,.14); }
+  .tarjeta.activa { outline-color: #111; }
+  .tarjeta.saliendo { opacity: 0; transform: scale(.94); pointer-events: none; transition: opacity .14s, transform .14s; }
+  .mini { aspect-ratio: 16 / 10; background: #f4f4f2 top center / cover no-repeat; display: flex; align-items: center; justify-content: center;
+    font: 600 38px Georgia, "Times New Roman", serif; color: #c4c4be; border-bottom: 1px solid #eee; }
+  .pie { display: flex; align-items: center; gap: 6px; padding: 7px 6px 7px 12px; }
+  .tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: #222; }
+  .pie button { width: 26px; height: 26px; font-size: 12px; color: #777; flex: none; }
+  .pie button:hover { color: #111; background: #e6e6e2; }
+  .nueva { display: flex; align-items: center; justify-content: center; min-height: 170px; background: transparent; box-shadow: none;
+    border: 2px dashed #c3c3bd; color: #555; font-size: 15px; gap: 8px; }
+  .nueva svg.i { margin: 0; width: 16px; height: 16px; }
+  .nueva:hover { background: #f6f6f4; }
+</style>
+</head>
+<body>
+  <div id="fila">
+    <button title="Atrás (Alt+Izquierda)" onclick="send('back')"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+    <button title="Adelante (Alt+Derecha)" onclick="send('forward')"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+    <button title="Recargar (F5)" onclick="send('reload')"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>
+    <button title="Inicio" onclick="send('home')"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+    <form id="f" autocomplete="off">
+      <input id="u" spellcheck="false" placeholder="Busca con Berners o escribe una dirección">
+    </form>
+    <button id="tabs" title="Pestañas (Ctrl+Tab)" onclick="send('pestanas')"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg><span id="num">1</span></button>
+    <div id="carga"></div>
+  </div>
+  <div id="lista" role="listbox"></div>
+  <div id="vista"></div>
+<script>
+  const u = document.getElementById('u');
+  const lista = document.getElementById('lista');
+  const ICONO = {
+    buscar: '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+    web: '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+    hist: '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>',
+    ir: '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>',
+  };
+  ICONO.sitio = ICONO.ir;
+
+  let items = [], sel = -1, escrito = '', autocompletar = false;
+  let pedidos = [], espera = null, abierto = false, altoEnviado = 'alto:0';
+
+  function send(m) { window.ipc.postMessage(m); }
+  function setUrl(v) { if (document.activeElement !== u) u.value = v; }
+  function focusUrl() { u.focus(); u.select(); }
+  function setLoading(b) { document.body.classList.toggle('cargando', b); }
+
+  const esc = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const host = url => url.replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '').split(/[/?#]/)[0].toLowerCase();
+  const sinEsquema = url => url.replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '');
+  function pareceWeb(t) {
+    t = t.trim();
+    if (/^(https?:\/\/|file:\/\/\/|about:|edge:)/i.test(t)) return true;
+    return !/\s/.test(t) && (/^localhost/i.test(t) || (t.includes('.') && !t.startsWith('.') && !t.endsWith('.')));
+  }
+  // Sugerencias: lo escrito va normal y lo que se completa en negrita (como Google y Brave).
+  function completado(texto, e) {
+    const p = e.trim().toLowerCase();
+    if (p && texto.toLowerCase().startsWith(p)) return esc(texto.slice(0, p.length)) + '<b>' + esc(texto.slice(p.length)) + '</b>';
+    return esc(texto);
+  }
+  // Direcciones: se marca en negrita la parte que coincide con lo escrito.
+  function resaltar(texto, e) {
+    const i = texto.toLowerCase().indexOf(e.trim().toLowerCase());
+    if (!e.trim() || i < 0) return esc(texto);
+    const f = i + e.trim().length;
+    return esc(texto.slice(0, i)) + '<b>' + esc(texto.slice(i, f)) + '</b>' + esc(texto.slice(f));
+  }
+
+  function ajustarAlto() {
+    // Le dice a Berners donde esta la lista: "alto:fondo;izquierda;ancho" (0 = cerrada).
+    let msg = 'alto:0';
+    if (abierto) {
+      const r = lista.getBoundingClientRect();
+      msg = 'alto:' + Math.ceil(r.bottom + 1) + ';' + Math.floor(r.left) + ';' + Math.ceil(r.width);
+    }
+    if (msg !== altoEnviado) { altoEnviado = msg; send(msg); }
+  }
+
+  function cerrar() {
+    abierto = false; sel = -1;
+    document.body.classList.remove('abierto');
+    ajustarAlto();
+  }
+
+  function pintar() {
+    if (!items.length || document.activeElement !== u) return cerrar();
+    const r = u.getBoundingClientRect();
+    lista.style.left = r.left + 'px';
+    lista.style.width = r.width + 'px';
+    lista.innerHTML = items.map((it, i) => {
+      let t, s = '';
+      if (it.tipo === 'buscar') { t = esc(it.texto); s = 'Buscar con Berners'; }
+      else if (it.tipo === 'ir') { t = esc(it.texto); s = 'Ir a la web'; }
+      else if (it.tipo === 'sitio') { t = esc(it.titulo || host(it.url)); s = resaltar(sinEsquema(it.url), escrito); }
+      else { t = completado(it.texto, escrito); }
+      const quitar = (it.tipo === 'hist' || it.tipo === 'sitio') ? '<button class="x" title="Quitar"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>' : '';
+      return `<div class="it ${it.tipo}${i === sel ? ' sel' : ''}" data-i="${i}" role="option">${ICONO[it.tipo]}<span class="t">${t}</span><span class="s">${s}</span>${quitar}</div>`;
+    }).join('');
+    abierto = true;
+    document.body.classList.add('abierto');
+    ajustarAlto();
+  }
+
+  async function pedir() {
+    const q = escrito;
+    pedidos.forEach(c => c.abort());
+    if (!q.trim()) { items = []; return cerrar(); }
+    const local = new AbortController(), web = new AbortController();
+    pedidos = [local, web];
+    const url = p => '/sugerir?q=' + encodeURIComponent(q) + p;
+    let datosLocal = { historial: [], sitios: [] }, datosWeb = { web: [] };
+    const listo = () => {
+      if (escrito !== q) return;
+      completar(datosLocal.sitios);
+      construir(q, datosLocal, datosWeb);
+      pintar();
+    };
+    // Primero lo tuyo (instantaneo), despues las sugerencias de la web.
+    fetch(url('&web=0'), { signal: local.signal }).then(r => r.json()).then(d => { datosLocal = d; listo(); }).catch(() => {});
+    fetch(url('&local=0'), { signal: web.signal }).then(r => r.json()).then(d => { datosWeb = d; listo(); }).catch(() => {});
+  }
+
+  // Autocompletado en linea: "web.wh" -> "web.whatsapp.com" con el resto seleccionado.
+  function completar(sitios) {
+    if (!autocompletar || u.value !== escrito || u.selectionEnd !== u.value.length) return;
+    const e = escrito.toLowerCase();
+    if (!e || /\s/.test(e)) return;
+    const s = (sitios || []).find(s => host(s.url).startsWith(e));
+    if (!s) return;
+    const h = host(s.url);
+    u.value = escrito + h.slice(e.length);
+    u.setSelectionRange(escrito.length, h.length);
+  }
+
+  function construir(q, local, web) {
+    const valor = u.value.trim();
+    const vistos = new Set([valor.toLowerCase()]);
+    // Primera fila = lo que pasa al pulsar Enter. Si es un sitio que ya visitaste, con su nombre.
+    const propio = (local.sitios || []).find(s => host(s.url) === valor.toLowerCase());
+    items = [propio
+      ? { tipo: 'sitio', url: valor, titulo: propio.titulo }
+      : { tipo: pareceWeb(valor) ? 'ir' : 'buscar', texto: valor }];
+    for (const s of local.sitios || []) {
+      if (items.length >= 4) break;
+      if (host(s.url) === valor.toLowerCase()) continue;
+      items.push({ tipo: 'sitio', url: s.url, titulo: s.titulo });
+    }
+    for (const t of local.historial || []) {
+      if (items.length >= 6) break;
+      if (!vistos.has(t.toLowerCase())) { vistos.add(t.toLowerCase()); items.push({ tipo: 'hist', texto: t }); }
+    }
+    for (const t of web.web || []) {
+      if (items.length >= 9) break;
+      if (!vistos.has(t.toLowerCase())) { vistos.add(t.toLowerCase()); items.push({ tipo: 'web', texto: t }); }
+    }
+  }
+
+  function valorDe(it) { return it.tipo === 'sitio' ? it.url : it.texto; }
+
+  function ir(texto) {
+    pedidos.forEach(c => c.abort());
+    items = [];
+    cerrar();
+    send('go:' + texto);
+    u.blur();
+  }
+
+  function mover(paso) {
+    if (!abierto) return;
+    sel += paso;
+    if (sel >= items.length) sel = -1;
+    if (sel < -1) sel = items.length - 1;
+    u.value = sel === -1 ? escrito : valorDe(items[sel]);
+    pintar();
+  }
+
+  document.getElementById('f').addEventListener('submit', e => {
+    e.preventDefault();
+    ir(sel >= 0 ? valorDe(items[sel]) : u.value);
+  });
+  u.addEventListener('input', e => {
+    escrito = u.value;
+    autocompletar = (e.inputType || '').startsWith('insert');
+    sel = -1;
+    clearTimeout(espera);
+    espera = setTimeout(pedir, 40);
+  });
+  u.addEventListener('focus', () => setTimeout(() => u.select(), 0));
+  u.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== u) cerrar(); }, 120));
+  u.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); mover(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); mover(-1); }
+    else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (abierto) { u.value = escrito; cerrar(); } else { u.blur(); }
+    }
+  });
+  // --- Pestanas ---------------------------------------------------------
+  const vista = document.getElementById('vista');
+  const miniaturas = new Map();   // id -> imagen pequena (solo aqui, en la barra)
+  let enVista = false, pestanas = [];
+
+  function setPestanas(n) { document.getElementById('num').textContent = n; }
+  function mostrarPestanas(lista) {
+    const mismas = enVista && lista.length === pestanas.length && lista.every((p, i) => p.id === pestanas[i].id);
+    pestanas = lista; enVista = true; document.body.classList.add('vista');
+    // Si son las mismas pestanas, solo se actualiza lo que cambia (sin redibujar todo = sin parpadeos).
+    if (mismas && vista.querySelector('.rejilla')) {
+      for (const p of lista) {
+        const t = vista.querySelector(`.tarjeta[data-id="${p.id}"]`);
+        if (!t) continue;
+        t.classList.toggle('activa', p.activa);
+        t.querySelector('.tt').textContent = p.titulo;
+      }
+      contar();
+    } else {
+      pintarVista();
+    }
+  }
+  function contar() {
+    const n = vista.querySelectorAll('.tarjeta[data-id]:not(.saliendo)').length;
+    const cab = vista.querySelector('.cab span');
+    if (cab) cab.textContent = n + ' ' + (n === 1 ? 'pestaña' : 'pestañas');
+  }
+  function ocultarPestanas() { enVista = false; document.body.classList.remove('vista'); }
+
+  // Llega la captura de una pestana: se reduce a 400 px para que ocupe muy poco.
+  function miniatura(id, datos) {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = 400;
+      c.height = Math.max(1, Math.round(400 * img.height / img.width));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      miniaturas.set(id, c.toDataURL('image/jpeg', 0.72));
+      if (enVista) pintarVista();
+    };
+    img.src = datos;
+  }
+
+  function pintarVista() {
+    for (const id of [...miniaturas.keys()]) if (!pestanas.some(p => p.id === id)) miniaturas.delete(id);
+    const n = pestanas.length;
+    vista.innerHTML =
+      `<div class="cab"><span>${n} ${n === 1 ? 'pestaña' : 'pestañas'}</span></div><div class="rejilla">` +
+      pestanas.map(p => {
+        const m = miniaturas.get(p.id);
+        const letra = esc((p.titulo.trim()[0] || 'B').toUpperCase());
+        return `<div class="tarjeta${p.activa ? ' activa' : ''}" data-id="${p.id}">` +
+          `<div class="mini"${m ? ` style="background-image:url(${m})"` : ''}>${m ? '' : letra}</div>` +
+          `<div class="pie"><span class="tt" title="${esc(p.url)}">${esc(p.titulo)}</span>` +
+          `<button class="cerrar" title="Cerrar pestaña"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div></div>`;
+      }).join('') +
+      `<div class="tarjeta nueva" data-nueva="1"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Nueva pestaña</div></div>`;
+  }
+
+  vista.addEventListener('click', e => {
+    const t = e.target.closest('.tarjeta');
+    if (!t) return;
+    if (t.dataset.nueva) return send('nueva');
+    if (e.target.closest('.cerrar')) {
+      // La tarjeta se va al momento (con un pequeno fundido); Berners cierra la pestana detras.
+      const id = +t.dataset.id;
+      t.classList.add('saliendo');
+      pestanas = pestanas.filter(p => p.id !== id);
+      miniaturas.delete(id);
+      contar();
+      setTimeout(() => t.remove(), 140);
+      return send('cerrar:' + id);
+    }
+    send('tab:' + t.dataset.id);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && enVista && document.activeElement !== u) send('salir');
+  });
+
+  lista.addEventListener('mousedown', e => {
+    const fila = e.target.closest('.it');
+    if (!fila) return;
+    e.preventDefault(); // que la barra no pierda el foco
+    const it = items[+fila.dataset.i];
+    if (e.target.closest('.x')) {
+      const p = it.tipo === 'sitio' ? 'quitar_sitio=' + encodeURIComponent(it.url) : 'quitar=' + encodeURIComponent(it.texto);
+      fetch('/sugerir?' + p).then(pedir);
+      return;
+    }
+    ir(valorDe(it));
+  });
+  addEventListener('resize', () => { if (abierto) pintar(); });
+</script>
+</body>
+</html>

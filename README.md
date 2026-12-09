@@ -1,0 +1,51 @@
+# Berners
+
+Navegador mínimo para Windows, hecho en Rust, en honor a Tim Berners-Lee.
+Está pensado para gastar la menor memoria RAM posible.
+
+## Uso
+
+Abre `dist\Berners\berners.exe`. Necesita los dos archivos de esa carpeta, que puedes mover a donde quieras.
+
+| Acción | Cómo |
+|---|---|
+| Buscar o ir a una web | Escribe en la barra de arriba o en el buscador de inicio y pulsa Enter |
+| Ir a la barra de direcciones | `Ctrl + L` |
+| Ver todas las pestañas | Botón de los 4 cuadritos (arriba a la derecha) o `Ctrl + Tab` |
+| Nueva pestaña / cerrar pestaña | `Ctrl + T` / `Ctrl + W` |
+| Atrás / Adelante | Botones o `Alt + ←` / `Alt + →` |
+| Recargar | Botón o `F5` |
+| Zoom | `Ctrl + rueda del ratón` o `Ctrl + +` / `Ctrl + -` |
+| Activar la GPU | Abre `berners.exe --gpu` |
+| Configurar el buscador | Enlace **Ajustes** en la portada o en los resultados |
+
+## Consumo medido (memoria privada, todos los procesos)
+
+| Página | Berners |
+|---|---|
+| Inicio de Berners | ~94 MB |
+| es.wikipedia.org | ~133 MB |
+| youtube.com | ~359 MB |
+
+## Cómo ahorra memoria
+
+- Usa WebView2, el motor que ya trae Windows. No carga un navegador completo aparte.
+- Pestañas dormidas: las que no miras liberan memoria al momento, y tras 15 minutos sin usarse se descartan (queda su miniatura y se recargan al volver). Las que suenan (música, vídeos) no se descartan.
+- Usa un único proceso para dibujar las páginas y no tiene servicios en segundo plano: ni sincronización, ni traductor, ni telemetría.
+- No usa la GPU por defecto, lo que ahorra unos 100 MB. A cambio, el procesador trabaja algo más al desplazarte o ver vídeos.
+- Bloquea anuncios y rastreadores, y activa la prevención de rastreo estricta.
+- Al minimizarlo, libera toda la memoria que puede.
+
+## Lo que hay que saber
+
+- **El buscador**: la portada, la página de resultados y la barra son de Berners. Los resultados vienen de la API de Brave Search con tu propia clave y se muestran con el diseño de Berners. Si no hay clave, se acaba el cupo o no hay conexión con la API, Berners usa DuckDuckGo (versión ligera) automáticamente.
+- **El aislamiento de sitios está desactivado** para ahorrar memoria. Es una protección extra contra webs maliciosas. No metas contraseñas importantes en webs de poca confianza.
+- Las descargas usan la ventana de descargas propia de WebView2.
+
+## Compilar
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\compilar.ps1
+```
+
+Requiere Rust con la cadena `x86_64-pc-windows-gnu` y MinGW (WinLibs) para `dlltool`.
