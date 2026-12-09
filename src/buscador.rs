@@ -247,12 +247,15 @@ fn url_duckduckgo(q: &str) -> String {
 // Paginas
 
 const ESTILO: &str = r#"
+:root { color-scheme: light dark; }
 * { box-sizing: border-box; margin: 0; }
 html, body { background: #fff; color: #111; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
 header { display: flex; align-items: center; gap: 24px; padding: 18px 28px; border-bottom: 1px solid #ececec; }
 header img { width: 128px; height: auto; display: block; }
 header form { flex: 1; max-width: 620px; }
-header input { width: 100%; height: 42px; padding: 0 20px; border: 1px solid #cfcfcf; border-radius: 21px; font: inherit; outline: none; }
+header form { position: relative; }
+header .lupa { position: absolute; left: 17px; top: 13px; width: 16px; height: 16px; fill: none; stroke: #8a8a8a; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; z-index: 1; }
+header input { width: 100%; height: 42px; padding: 0 20px 0 44px; background: #fff; color: #111; border: 1px solid #cfcfcf; border-radius: 21px; font: inherit; outline: none; }
 header input:focus { border-color: #111; }
 header .aj { color: #777; font-size: 13px; text-decoration: none; margin-left: auto; }
 main { max-width: 680px; margin: 0 0 0 180px; padding: 22px 28px 8px; }
@@ -271,12 +274,31 @@ nav a:hover { border-color: #111; }
 .aviso a { color: #1a0dab; }
 footer { color: #aaa; font-size: 12px; text-align: center; padding: 20px; }
 @media (max-width: 900px) { main, nav { margin-left: 0; } }
+@media (prefers-color-scheme: dark) {
+  html, body { background: #1b1b1d; color: #e8e8e6; }
+  header { border-bottom-color: #313134; }
+  header img { filter: invert(1); mix-blend-mode: screen; }
+  header input { background: #2c2c2f; border-color: #46464a; color: #ececea; }
+  header input:focus { border-color: #d8d8d6; }
+  header .lupa { stroke: #a0a0a0; }
+  header .aj { color: #a0a0a0; }
+  .r .s, .r .n { color: #b8b8b6; }
+  .r a { color: #8ab4f8; }
+  .r a:visited { color: #c58af9; }
+  .r p { color: #d0d0ce; }
+  .r .f { color: #8e8e8e; }
+  nav a { border-color: #46464a; color: #e8e8e6; }
+  nav a:hover { border-color: #d8d8d6; }
+  .aviso { background: #232325; border-color: #3a3a3d; }
+  .aviso a, main a { color: #8ab4f8; }
+  footer { color: #77777a; }
+}
 "#;
 
 fn cabecera(q: &str) -> String {
     format!(
         r#"<header><a href="/"><img src="/logo.png" alt="BERNERS"></a>
-<form action="/buscar" autocomplete="off" data-sugerir><input name="q" value="{}" spellcheck="false" placeholder="Buscar en la web"></form>
+<form action="/buscar" autocomplete="off" data-sugerir><svg class="lupa" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input name="q" value="{}" spellcheck="false" placeholder="Buscar en la web"></form>
 <a class="aj" href="/ajustes">Ajustes</a></header><script src="/sugerencias.js" defer></script>"#,
         esc(q)
     )
@@ -359,6 +381,13 @@ button {{ height: 42px; padding: 0 20px; border: 0; border-radius: 10px; backgro
 button.sec {{ background: #eee; color: #111; }}
 h1 {{ font-size: 24px; margin-bottom: 14px; }} h2 {{ font-size: 17px; margin: 26px 0 8px; }}
 ol {{ padding-left: 22px; color: #333; }} li {{ margin: 4px 0; }} .nota {{ color: #777; font-size: 13px; }}
+@media (prefers-color-scheme: dark) {{
+  .aj-form input {{ background: #2c2c2f; border-color: #46464a; color: #ececea; }}
+  .aj-form input:focus {{ border-color: #d8d8d6; }}
+  button {{ background: #ececea; color: #111; }}
+  button.sec {{ background: #38383b; color: #e8e8e6; }}
+  ol {{ color: #d0d0ce; }} .nota {{ color: #9a9a9a; }}
+}}
 </style></head>
 <body>{cab}<main>
 {aviso}

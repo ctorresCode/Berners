@@ -22,7 +22,7 @@ use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Icon, Window, WindowBuilder},
+    window::{Icon, Theme, Window, WindowBuilder},
 };
 use wry::{
     MemoryUsageLevel, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
@@ -155,6 +155,8 @@ struct Navegador {
     ultimo_repaso: Instant,
     /// Lo ultimo que se escribio en sesion.txt (para no escribir si nada cambio).
     sesion_guardada: String,
+    /// Tema elegido: None = el de Windows, Some(true) = oscuro, Some(false) = claro.
+    tema: Option<bool>,
 }
 
 fn main() {
@@ -216,7 +218,9 @@ fn main() {
         minimizada: false,
         ultimo_repaso: Instant::now(),
         sesion_guardada: String::new(),
+        tema: leer_tema(),
     };
+    nav.aplicar_tema();
     nav.restaurar();
     if !pedida.trim().is_empty() || nav.pestanas.is_empty() {
         // "berners.exe wikipedia.org" (o un enlace abierto desde otro programa) va en una pestana nueva.
@@ -272,6 +276,27 @@ impl Navegador {
         }
         self.activa = usize::MAX;
         self.activar(s.activa);
+    }
+
+    fn oscuro(&self) -> bool {
+        self.tema.unwrap_or(self.ventana.theme() == Theme::Dark)
+    }
+
+    /// Boton de la luna/sol: pasa de claro a oscuro y al reves, y lo recuerda.
+    fn cambiar_tema(&mut self) {
+        let oscuro_ahora = self.oscuro();
+        self.tema = Some(!oscuro_ahora);
+        if let Some(ruta) = archivo_tema() {
+            let _ = std::fs::write(ruta, if oscuro_ahora { "claro" } else { "oscuro" });
+        }
+        self.aplicar_tema();
+    }
+
+    /// El tema lo aplica el motor a todo el perfil: la barra, las paginas de Berners
+    /// y tambien las webs que tienen modo oscuro (YouTube, Wikipedia, GitHub...).
+    fn aplicar_tema(&self) {
+        motor::esquema(&self.barra, self.tema);
+        self.ventana.set_theme(self.tema.map(|o| if o { Theme::Dark } else { Theme::Light }));
     }
 
     fn guardar_sesion(&mut self) {
@@ -358,6 +383,7 @@ impl Navegador {
                 self.enfocar_pagina();
                 return;
             }
+            "tema" => return self.cambiar_tema(),
             "nueva" => {
                 self.cerrar_vista();
                 return self.nueva_pestana(INICIO);
@@ -400,10 +426,12 @@ impl Navegador {
     /// Crea el WebView de una pestana (al abrirla o al despertar una descartada).
     fn crear_vista(&mut self, id: u32, url: &str) -> WebView {
         let (_, rect) = medidas(&self.ventana);
+        let fondo = if self.oscuro() { (27, 27, 29, 255) } else { (255, 255, 255, 255) };
         let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
         let vista = WebViewBuilder::new_with_web_context(&mut self.contexto)
             .with_additional_browser_args(self.args_motor.as_str())
             .with_bounds(rect)
+            .with_background_color(fondo)
             .with_asynchronous_custom_protocol("berners".into(), |_id, req, resp| buscador::servir(req, resp))
             .with_url(url)
             .with_focused(true)
@@ -426,6 +454,7 @@ impl Navegador {
             .expect("no se pudo crear la pestana");
         let _ = bloqueador::instalar(&vista);
         motor::al_empezar(&vista, id, self.proxy.clone());
+        motor::esquema(&vista, self.tema);
         motor::atajos(&vista, p4);
         vista
     }
@@ -701,6 +730,18 @@ impl Navegador {
 }
 
 /// Nombre de una pestana para mostrarlo (titulo, o la direccion si aun no tiene).
+fn archivo_tema() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Berners").join("tema.txt"))
+}
+
+fn leer_tema() -> Option<bool> {
+    match std::fs::read_to_string(archivo_tema()?).ok()?.trim() {
+        "oscuro" => Some(true),
+        "claro" => Some(false),
+        _ => None,
+    }
+}
+
 fn titulo_visible(p: &Pestana) -> String {
     let t = p.titulo.trim();
     if p.url.starts_with(INICIO) && (t.is_empty() || t == "Berners" || t.starts_with(INICIO)) {
@@ -788,6 +829,20 @@ mod motor {
         }));
         unsafe {
             let _ = wv.webview().add_NavigationStarting(&manejador, &mut token);
+        }
+    }
+
+    /// Claro, oscuro o el de Windows (None) para todas las paginas del perfil.
+    pub fn esquema(wv: &WebView, oscuro: Option<bool>) {
+        let valor = match oscuro {
+            None => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+            Some(true) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+            Some(false) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        };
+        unsafe {
+            if let Ok(perfil) = wv.webview().cast::<ICoreWebView2_13>().and_then(|c| c.Profile()) {
+                let _ = perfil.SetPreferredColorScheme(valor);
+            }
         }
     }
 

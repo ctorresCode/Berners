@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <style>
+  :root { color-scheme: light dark; }
   * { box-sizing: border-box; margin: 0; }
   html, body { overflow: hidden; background: #f4f4f2; font: 14px system-ui, "Segoe UI", sans-serif; user-select: none; }
   #fila { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: #f4f4f2; border-bottom: 1px solid #d8d8d4; }
@@ -69,6 +70,40 @@
     border: 2px dashed #c3c3bd; color: #555; font-size: 15px; gap: 8px; }
   .nueva svg.i { margin: 0; width: 16px; height: 16px; }
   .nueva:hover { background: #f6f6f4; }
+  #tema .sol { display: none; }
+
+  /* ---- Modo oscuro (lo decide Berners con el boton de la luna, o Windows) ---- */
+  @media (prefers-color-scheme: dark) {
+    html, body, #fila { background: #232325; }
+    #fila { border-bottom-color: #3a3a3d; }
+    button { color: #e8e8e6; }
+    button:hover { background: #38383b; }
+    #tema .luna { display: none; } #tema .sol { display: block; }
+    input { background: #2c2c2f; border-color: #46464a; color: #ececea; }
+    input::placeholder { color: #9a9a9a; }
+    input:focus { border-color: #d8d8d6; }
+    body.abierto input { border-bottom-color: #3a3a3d; }
+    #lista { background: #2c2c2f; border-color: #d8d8d6; }
+    .it { color: #e8e8e6; }
+    .it.sel, .it:hover { background: #38383b; }
+    .it > svg.i { color: #a0a0a0; }
+    .s { color: #a0a0a0; }
+    .sitio .s { color: #8ab4f8; }
+    .hist .t { color: #c58af9; }
+    .x { color: #8a8a8a; } .x:hover { color: #fff; background: #46464a; }
+    body.vista #tabs { background: #ececea; color: #111; }
+    #vista { background: #18181a; }
+    .cab { color: #c8c8c6; }
+    .tarjeta { background: #2c2c2f; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+    .tarjeta:hover { box-shadow: 0 6px 16px rgba(0,0,0,.5); }
+    .tarjeta.activa { outline-color: #ececea; }
+    .mini { background-color: #232325; color: #55555a; border-bottom-color: #3a3a3d; }
+    .tt { color: #e8e8e6; }
+    .pie button { color: #a0a0a0; } .pie button:hover { color: #fff; background: #46464a; }
+    .nueva { background: transparent; border-color: #4a4a4e; color: #b0b0b0; }
+    .nueva:hover { background: #232325; }
+    #carga { background: #8ab4f8; }
+  }
 </style>
 </head>
 <body>
@@ -80,6 +115,7 @@
     <form id="f" autocomplete="off">
       <input id="u" spellcheck="false" placeholder="Busca con Berners o escribe una dirección">
     </form>
+    <button id="tema" title="Modo oscuro / claro" onclick="send('tema')"><svg class="i luna" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><svg class="i sol" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg></button>
     <button id="tabs" title="Pestañas (Ctrl+Tab)" onclick="send('pestanas')"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg><span id="num">1</span></button>
     <div id="carga"></div>
   </div>

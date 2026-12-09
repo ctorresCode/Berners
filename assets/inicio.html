@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <title>Berners</title>
     <style>
+      :root {
+        color-scheme: light dark;
+      }
       * {
         box-sizing: border-box;
         margin: 0;
@@ -35,10 +38,28 @@
         width: 100%;
         max-width: 560px;
       }
+      form {
+        position: relative;
+      }
+      .lupa {
+        position: absolute;
+        left: 20px;
+        top: 15px;
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: #8a8a8a;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        pointer-events: none;
+        z-index: 1;
+      }
       input {
         width: 100%;
         height: 48px;
-        padding: 0 22px;
+        padding: 0 22px 0 50px;
+        background: #fff;
         border: 1px solid #cfcfcf;
         border-radius: 24px;
         font: inherit;
@@ -62,12 +83,40 @@
         color: #999;
         font-size: 12px;
       }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body {
+          background: #1b1b1d;
+        }
+        img {
+          filter: invert(1);
+          mix-blend-mode: screen;
+        }
+        input {
+          background: #2c2c2f;
+          border-color: #46464a;
+          color: #ececea;
+        }
+        input::placeholder {
+          color: #9a9a9a;
+        }
+        input:hover {
+          border-color: #6a6a6e;
+        }
+        input:focus {
+          border-color: #d8d8d6;
+        }
+        .lupa {
+          stroke: #a0a0a0;
+        }
+      }
     </style>
   </head>
   <body>
     <main>
       <img src="/logo.png" alt="BERNERS" />
       <form action="/buscar" method="get" autocomplete="off" data-sugerir>
+        <svg class="lupa" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         <input
           name="q"
           autofocus
