@@ -52,6 +52,17 @@ pub fn servir(req: Request<Vec<u8>>, r: RequestAsyncResponder) {
                 .body(JS_SUGERENCIAS.as_bytes())
                 .unwrap(),
         ),
+        "/frecuentes" => {
+            // En la ventana privada no se ensena lo que visitas normalmente.
+            if !peticion_propia(&req) || privacidad::privada() {
+                return r.respond(json("[]".into()));
+            }
+            let quitar = parametro(req.uri().query().unwrap_or(""), "quitar");
+            if !quitar.is_empty() {
+                quitar_frecuente(&quitar);
+            }
+            r.respond(json(frecuentes()));
+        }
         "/sugerir" => {
             if !peticion_propia(&req) {
                 return r.respond(json(r#"{"historial":[],"web":[]}"#.into()));
@@ -792,6 +803,68 @@ fn quitar_visita(url: &str) {
     }
 }
 
+// --- Accesos directos de la portada: los sitios que mas visitas ---
+
+/// Cuantos accesos directos salen en la portada.
+const MAX_FRECUENTES: usize = 8;
+
+/// Nombre corto de un sitio: "youtube.com" -> "youtube", "es.wikipedia.org" -> "wikipedia".
+/// Sirve para agrupar (www.google.com y mail.google.com son el mismo acceso) y como etiqueta.
+fn nombre_sitio(url: &str) -> String {
+    let d = dominio(url);
+    // Una IP (127.0.0.1:8000) se queda tal cual.
+    if d.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ':') {
+        return d;
+    }
+    let partes: Vec<&str> = d.split('.').collect();
+    match partes.len() {
+        0 | 1 => d.clone(),
+        // "algo.co.uk", "algo.com.mx": el nombre es el de antes de los dos ultimos.
+        n if n >= 3 && partes[n - 2].len() <= 3 && partes[n - 1].len() == 2 => partes[n - 3].to_string(),
+        n => partes[n - 2].to_string(),
+    }
+}
+
+/// Los sitios mas visitados, uno por nombre: [{nombre, url}] con la direccion de su portada.
+fn frecuentes() -> String {
+    let mut grupos: Vec<(String, u32, u32, String)> = Vec::new(); // nombre, total, mejor, origen
+    for s in leer_sitios() {
+        let nombre = nombre_sitio(&s.url);
+        if nombre.is_empty() {
+            continue;
+        }
+        let origen = privacidad::origen(&s.url);
+        match grupos.iter_mut().find(|g| g.0 == nombre) {
+            Some(g) => {
+                g.1 += s.visitas;
+                // La direccion es la del host mas visitado de ese sitio (mail.google.com...).
+                if s.visitas > g.2 {
+                    g.2 = s.visitas;
+                    g.3 = origen;
+                }
+            }
+            None => grupos.push((nombre, s.visitas, s.visitas, origen)),
+        }
+    }
+    grupos.sort_by(|a, b| b.1.cmp(&a.1));
+    let lista: Vec<Value> = grupos
+        .into_iter()
+        .take(MAX_FRECUENTES)
+        .map(|(nombre, _, _, origen)| serde_json::json!({ "nombre": nombre, "url": format!("{origen}/") }))
+        .collect();
+    Value::Array(lista).to_string()
+}
+
+/// Quita un acceso directo: olvida todas las visitas de ese sitio.
+fn quitar_frecuente(nombre: &str) {
+    let mut sitios = leer_sitios();
+    let antes = sitios.len();
+    sitios.retain(|s| nombre_sitio(&s.url) != nombre);
+    if sitios.len() != antes {
+        escribir_sitios(&sitios);
+    }
+}
+
 fn sitios_para(escrito: &str) -> Vec<Sitio> {
     if escrito.is_empty() {
         return Vec::new();
@@ -1038,6 +1111,17 @@ mod pruebas {
         let s = sugerir("wiki", true, true);
         println!("SUGERIR => {s}");
         assert!(s.contains("wikipedia"));
+    }
+
+    #[test]
+    fn nombre_corto_de_los_sitios() {
+        assert_eq!(nombre_sitio("https://www.youtube.com/watch?v=1"), "youtube");
+        assert_eq!(nombre_sitio("https://es.wikipedia.org/wiki/Rust"), "wikipedia");
+        assert_eq!(nombre_sitio("https://mail.google.com/mail/u/0/"), "google");
+        assert_eq!(nombre_sitio("https://www.bbc.co.uk/news"), "bbc");
+        assert_eq!(nombre_sitio("https://www.mercadolibre.com.mx/"), "mercadolibre");
+        assert_eq!(nombre_sitio("http://localhost:8000/"), "localhost:8000");
+        assert_eq!(nombre_sitio("http://127.0.0.1:8000/admin"), "127.0.0.1:8000");
     }
 
     #[test]

@@ -19,8 +19,10 @@
     .sg-i svg { flex: none; width: 16px; height: 16px; fill: none; stroke: #8a8a8a; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
     .sg-t { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sg-t b { font-weight: 600; }
-    .sg-h .sg-t { color: #681da8; }
-    .sg-x { flex: none; border: 0; background: none; color: #999; font-size: 12px; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+    /* Quitar del historial: una X que solo sale al pasar por la fila (como en la barra de arriba). */
+    .sg-x { flex: none; width: 26px; height: 26px; border: 0; background: none; color: #999; cursor: pointer; padding: 0; border-radius: 6px; visibility: hidden; }
+    .sg-i:hover .sg-x, .sg-i.sel .sg-x { visibility: visible; }
+    .sg-i .sg-x svg { display: block; width: 14px; height: 14px; margin: auto; stroke: currentColor; }
     .sg-x:hover { color: #111; background: #e4e4e4; }
     @media (prefers-color-scheme: dark) {
       form[data-sugerir].sg-abierto input[name=q] { border-color: #d8d8d6; border-bottom-color: transparent; }
@@ -29,12 +31,12 @@
       .sg-i { color: #e8e8e6; }
       .sg-i.sel, .sg-i:hover { background: #38383b; }
       .sg-i svg { stroke: #a0a0a0; }
-      .sg-h .sg-t { color: #c58af9; }
       .sg-x { color: #9a9a9a; } .sg-x:hover { color: #fff; background: #46464a; }
     }
   `;
   const LUPA = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
   const RELOJ = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>';
+  const X = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 
   document.head.insertAdjacentHTML('beforeend', '<style>' + ESTILO + `
     html, body, header, input, main, nav a, .aviso, .fila, .r p, .r .s, .r .n, footer, .lupa, img, button {
@@ -81,7 +83,7 @@
         `<div class="sg-i${it.historial ? ' sg-h' : ''}${i === sel ? ' sel' : ''}" data-i="${i}" role="option">` +
         (it.historial ? RELOJ : LUPA) +
         `<span class="sg-t">${resaltar(it.texto, escrito)}</span>` +
-        (it.historial ? '<button class="sg-x" type="button" title="Quitar del historial">Quitar</button>' : '') +
+        (it.historial ? '<button class="sg-x" type="button" title="Quitar del historial">' + X + '</button>' : '') +
         '</div>'
       ).join('');
       form.classList.add('sg-abierto');
@@ -90,6 +92,8 @@
     async function pedir() {
       const q = input.value;
       if (peticion) peticion.abort();
+      // Con la barra vacia no sale nada (debajo estan los accesos directos): solo al escribir.
+      if (!q.trim()) { items = []; return cerrar(); }
       peticion = new AbortController();
       try {
         const r = await fetch('/sugerir?q=' + encodeURIComponent(q), { signal: peticion.signal });

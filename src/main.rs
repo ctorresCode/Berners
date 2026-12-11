@@ -133,6 +133,8 @@ enum Evento {
     BorrarDatos { sitios: bool, cache: bool },
     /// Se abrio Berners otra vez: lo pedido va en una pestana de esta ventana.
     Externo(String),
+    /// Ya se puede ensenar la pestana que se preparaba (ver PorRevelar): id y turno.
+    Revelar(u32, u64),
 }
 
 /// Lo que se inyecta en cada pagina: avisa a Berners cuando escribes una contrasena
@@ -205,7 +207,36 @@ struct Navegador {
     sin_sesion: bool,
     /// Pestanas cerradas (direccion, titulo), la ultima al final: Ctrl+Shift+T las reabre.
     cerradas: Vec<(String, String)>,
+    /// Pestana cuyo motor acaba de arrancar: esta oculta hasta que cargue.
+    por_revelar: Option<PorRevelar>,
+    /// La pestana que se acaba de cerrar, que tapa mientras se prepara la siguiente.
+    tapa_cerrada: Option<WebView>,
+    /// Cuenta las preparaciones: un aviso de una preparacion vieja no ensena la actual.
+    turno_revelar: u64,
 }
+
+/// Una pestana recien creada (nueva o que estaba descartada) no se ensena enseguida: los
+/// primeros fotogramas del motor salen rotos (franjas negras, un recuadro blanco, la pagina
+/// movida). Se prepara oculta, debajo de lo que ya se ve, y se ensena cuando ya cargo.
+struct PorRevelar {
+    id: u32,
+    turno: u64,
+    /// La pestana que se seguia viendo mientras tanto (se duerme al ensenar la nueva).
+    anterior: Option<u32>,
+    creada: Instant,
+    /// Se eligio desde la vista de pestanas: al ensenarla se quita la vista.
+    cerrar_vista: bool,
+    /// Su motor acaba de arrancar (se ensena al cargar). Si no, estaba dormida y se ensena
+    /// en cuanto termina de repintarse.
+    por_carga: bool,
+}
+
+/// Lo minimo que una pestana recien creada se queda oculta, aunque cargue antes.
+const REVELAR_MIN: Duration = Duration::from_millis(250);
+/// Lo maximo: si tarda mas en cargar (una web lenta), se ensena igual.
+const REVELAR_MAX: Duration = Duration::from_millis(1200);
+/// Para una pestana dormida: lo maximo que se espera a que se repinte.
+const REVELAR_DESPERTAR: Duration = Duration::from_millis(400);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -292,6 +323,9 @@ fn main() {
         privada,
         sin_sesion: privada || !primera,
         cerradas: Vec::new(),
+        por_revelar: None,
+        tapa_cerrada: None,
+        turno_revelar: 0,
     };
     {
         // Ajustes (que sirve el buscador) pide borrar cookies o cache: lo hace el motor.
@@ -443,7 +477,17 @@ impl Navegador {
                 if let Some(i) = self.indice(id) {
                     buscador::registrar_visita(&url, &self.pestanas[i].titulo);
                 }
+                // La pestana que se estaba preparando oculta ya cargo: se ensena (pero nunca antes
+                // de REVELAR_MIN desde que se creo: los primeros fotogramas del motor salen rotos).
+                if let Some(r) = self.por_revelar.as_ref().filter(|r| r.id == id && r.por_carga) {
+                    let turno = r.turno;
+                    match REVELAR_MIN.checked_sub(r.creada.elapsed()) {
+                        Some(falta) => self.revelar_en(id, turno, falta),
+                        None => self.revelar(id, turno),
+                    }
+                }
             }
+            Evento::Revelar(id, turno) => self.revelar(id, turno),
             Evento::Abrir(url) => {
                 self.cerrar_vista();
                 self.nueva_pestana(&url);
@@ -466,8 +510,10 @@ impl Navegador {
                     let _ = self.barra.evaluate_script(&js);
                 }
                 // La pestana que acabas de dejar ya tiene su miniatura: ahora se esconde y duerme.
+                // Si la nueva aun se esta preparando, la vieja sigue a la vista hasta entonces.
+                let tapando = self.por_revelar.as_ref().is_some_and(|r| r.anterior == Some(id));
                 if let Some(i) = self.indice(id) {
-                    if i != self.activa {
+                    if i != self.activa && !tapando {
                         self.dormir(i);
                     }
                 }
@@ -561,7 +607,8 @@ impl Navegador {
             "tema" => return self.cambiar_tema(),
             "privada" => return self.abrir_privada(),
             "nueva" => {
-                self.cerrar_vista();
+                // Con la vista abierta, la pestana se prepara detras; cuando esta lista, revelar()
+                // le pide a la barra que haga crecer la tarjeta "Nueva pestana" (y luego llega "salir").
                 return self.nueva_pestana(INICIO);
             }
             _ => {}
@@ -571,6 +618,12 @@ impl Navegador {
                 // Primero la pestana se pone detras de la vista (que esta terminando de crecer
                 // la miniatura) y luego se quita la vista: la pagina aparece justo en su sitio.
                 self.activar(i);
+                // Si estaba descartada y su motor esta arrancando, la miniatura grande se queda
+                // tapando hasta que este lista (revelar() quita la vista entonces).
+                if let Some(r) = self.por_revelar.as_mut().filter(|r| r.id == id) {
+                    r.cerrar_vista = true;
+                    return;
+                }
                 self.cerrar_vista();
                 self.enfocar_pagina();
             }
@@ -619,7 +672,8 @@ impl Navegador {
     }
 
     /// Crea el WebView de una pestana (al abrirla o al despertar una descartada).
-    fn crear_vista(&mut self, id: u32, url: &str) -> WebView {
+    /// `oculta`: se crea sin ensenar (ver PorRevelar).
+    fn crear_vista(&mut self, id: u32, url: &str, oculta: bool) -> WebView {
         let (_, rect) = medidas(&self.ventana);
         let fondo = if self.oscuro() { (27, 27, 29, 255) } else { (255, 255, 255, 255) };
         let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
@@ -638,7 +692,8 @@ impl Navegador {
                     let _ = p5.send_event(Evento::Clave(req.uri().to_string()));
                 }
             })
-            .with_focused(true)
+            .with_visible(!oculta)
+            .with_focused(!oculta)
             .with_on_page_load_handler(move |ev, url| {
                 let cargando = matches!(ev, PageLoadEvent::Started);
                 let _ = p1.send_event(Evento::Cargando(id, cargando));
@@ -674,10 +729,10 @@ impl Navegador {
     fn nueva_pestana(&mut self, url: &str) {
         let id = self.siguiente_id;
         self.siguiente_id += 1;
-        let vista = self.crear_vista(id, url);
+        // Sin motor todavia: activar() lo crea (oculto si hay algo a la vista que tape).
         self.pestanas.push(Pestana {
             id,
-            vista: Some(vista),
+            vista: None,
             url: url.to_string(),
             titulo: String::new(),
             cargando: true,
@@ -691,10 +746,26 @@ impl Navegador {
     fn activar(&mut self, i: usize) {
         let anterior = self.activa;
         self.activa = i;
+        // Si otra pestana se estaba preparando, ya no se va a ver: se queda oculta y la que
+        // tapaba vuelve a su sitio normal (dormir si no es la activa).
+        let mut a_medias = None;
+        if let Some(r) = self.por_revelar.take() {
+            a_medias = Some(r.id);
+            if let Some(j) = r.anterior.and_then(|a| self.indice(a)) {
+                if j != i {
+                    self.dormir(j);
+                }
+            }
+        }
 
+        // La que se estaba viendo (si sigue a la vista, tapa mientras la nueva se prepara).
+        let mut anterior_visible = None;
         if anterior != i {
             if let Some(vista) = self.pestanas.get(anterior).and_then(|p| p.vista.as_ref()) {
                 let id = self.pestanas[anterior].id;
+                if self.pestanas[anterior].oculta_desde.is_none() && a_medias != Some(id) {
+                    anterior_visible = Some(id);
+                }
                 let proxy = self.proxy.clone();
                 motor::capturar(vista, move |datos| {
                     let _ = proxy.send_event(Evento::Miniatura(id, datos));
@@ -702,30 +773,138 @@ impl Navegador {
             }
         }
 
+        let id = self.pestanas[i].id;
+        // Hay algo a la vista que puede tapar mientras esta se prepara: la vista de pestanas
+        // o la pagina anterior.
+        let hay_tapa = self.en_vista || anterior_visible.is_some() || self.tapa_cerrada.is_some();
+        // Estaba dormida (escondida y con poca memoria): al ensenarla, el motor tarda un
+        // instante en repintarla y se veia un fotograma viejo o en blanco.
+        let dormida = self.pestanas[i].vista.is_some() && self.pestanas[i].oculta_desde.is_some();
+
+        let mut despertando = false;
         if self.pestanas[i].vista.is_none() {
-            // Estaba descartada: se vuelve a cargar donde estaba.
-            let (id, url) = (self.pestanas[i].id, self.pestanas[i].url.clone());
-            let vista = self.crear_vista(id, &url);
+            // Nueva o descartada: su motor arranca ahora. Se prepara oculta y se ensena cuando cargue.
+            let url = self.pestanas[i].url.clone();
+            let vista = self.crear_vista(id, &url, hay_tapa);
             self.pestanas[i].vista = Some(vista);
+            if hay_tapa {
+                self.turno_revelar += 1;
+                self.por_revelar = Some(PorRevelar {
+                    id,
+                    turno: self.turno_revelar,
+                    anterior: anterior_visible,
+                    creada: Instant::now(),
+                    cerrar_vista: false,
+                    por_carga: true,
+                });
+                self.revelar_en(id, self.turno_revelar, REVELAR_MAX);
+            }
+        } else if dormida && hay_tapa {
+            // Se pone visible DETRAS de lo que ya se ve, se le pide una captura (eso obliga al
+            // motor a pintarla) y al terminar se trae delante (Evento::Revelar).
+            despertando = true;
+            self.turno_revelar += 1;
+            self.por_revelar = Some(PorRevelar {
+                id,
+                turno: self.turno_revelar,
+                anterior: anterior_visible,
+                creada: Instant::now(),
+                cerrar_vista: false,
+                por_carga: false,
+            });
+            self.revelar_en(id, self.turno_revelar, REVELAR_DESPERTAR);
         }
+
+        let creando = self.por_revelar.as_ref().is_some_and(|r| r.id == id && r.por_carga);
+        // Ventana bajo la que se coloca mientras se prepara: la vista de pestanas o la anterior.
+        let tapa = if self.en_vista {
+            Some(self.barra.hwnd())
+        } else {
+            anterior_visible
+                .and_then(|a| self.indice(a))
+                .and_then(|j| self.pestanas[j].vista.as_ref())
+                .or(self.tapa_cerrada.as_ref())
+                .map(|v| v.hwnd())
+        };
         let (_, rect) = medidas(&self.ventana);
+        let proxy = self.proxy.clone();
+        let turno = self.turno_revelar;
         let p = &mut self.pestanas[i];
         p.oculta_desde = None;
         if let Some(vista) = p.vista.as_ref() {
             let _ = vista.set_bounds(rect);
-            let _ = vista.set_visible(true);
             let _ = vista.set_memory_usage_level(MemoryUsageLevel::Normal);
-            if self.en_vista {
+            if creando {
+                // Sigue oculta hasta que cargue (revelar la ensena).
+                if let Some(t) = tapa {
+                    motor::poner_debajo(vista.hwnd(), t);
+                }
+            } else if despertando {
+                if let Some(t) = tapa {
+                    motor::poner_debajo(vista.hwnd(), t);
+                }
+                let _ = vista.set_visible(true);
+                motor::capturar(vista, move |datos| {
+                    let _ = proxy.send_event(Evento::Miniatura(id, datos));
+                    let _ = proxy.send_event(Evento::Revelar(id, turno));
+                });
+            } else if self.en_vista {
                 // Con la vista de pestanas abierta, la pagina va DETRAS de ella:
                 // asi no aparece de golpe por encima (el "flash" al cerrar una pestana).
                 motor::poner_debajo(vista.hwnd(), self.barra.hwnd());
+                let _ = vista.set_visible(true);
             } else {
+                let _ = vista.set_visible(true);
                 motor::traer_al_frente(vista.hwnd());
                 let _ = vista.focus();
             }
         }
+        // Si ya se ve sin esperar, la pestana cerrada que tapaba sobra.
+        if self.por_revelar.is_none() {
+            self.tapa_cerrada = None;
+        }
         self.colocar_barra();
         self.mostrar_estado();
+    }
+
+    /// Pide ensenar la pestana `id` dentro de `espera` (si para entonces sigue preparandose).
+    fn revelar_en(&self, id: u32, turno: u64, espera: Duration) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(espera);
+            let _ = proxy.send_event(Evento::Revelar(id, turno));
+        });
+    }
+
+    /// La pestana que se preparaba oculta ya esta lista: se ensena en su sitio.
+    fn revelar(&mut self, id: u32, turno: u64) {
+        let Some(r) = self.por_revelar.take_if(|r| r.id == id && r.turno == turno) else { return };
+        // La pestana cerrada que tapaba se suelta al salir de aqui (ya con la nueva delante).
+        let _tapa = self.tapa_cerrada.take();
+        let Some(i) = self.indice(id).filter(|&i| i == self.activa) else { return };
+        let Some(vista) = self.pestanas[i].vista.as_ref() else { return };
+        if self.en_vista {
+            motor::poner_debajo(vista.hwnd(), self.barra.hwnd());
+            let _ = vista.set_visible(true);
+            if r.cerrar_vista {
+                // Elegida en la vista: la miniatura grande tapaba; ya se puede quitar.
+                self.cerrar_vista();
+                self.enfocar_pagina();
+            } else {
+                // "Nueva pestana": ahora crece la tarjeta (la barra avisa con "salir").
+                let _ = self.barra.evaluate_script("nuevaLista()");
+            }
+        } else {
+            let _ = vista.set_visible(true);
+            motor::traer_al_frente(vista.hwnd());
+            let _ = vista.focus();
+        }
+        // La que tapaba ya no hace falta: a dormir (o, si era la cerrada, fuera).
+        if let Some(j) = r.anterior.and_then(|a| self.indice(a)) {
+            if j != self.activa {
+                self.dormir(j);
+            }
+        }
     }
 
     /// Esconde una pestana que no estas mirando y le pide liberar memoria.
@@ -744,7 +923,17 @@ impl Navegador {
         if i >= self.pestanas.len() {
             return;
         }
-        let cerrada = self.pestanas.remove(i); // al soltar el WebView se libera su memoria
+        let mut cerrada = self.pestanas.remove(i); // al soltar el WebView se libera su memoria
+        // Si era la que se veia, se queda un instante tapando (callada) mientras la siguiente
+        // se prepara: asi no aparece de golpe ni con un fotograma viejo.
+        // (Solo si de verdad se veia: una que aun se preparaba oculta no tapa nada.)
+        let preparandose = self.por_revelar.as_ref().is_some_and(|r| r.id == cerrada.id);
+        if i == self.activa && !self.en_vista && !preparandose {
+            if let Some(vista) = cerrada.vista.take() {
+                motor::silenciar(&vista);
+                self.tapa_cerrada = Some(vista);
+            }
+        }
         // Se recuerda para Ctrl+Shift+T (la portada vacia no hace falta recuperarla).
         if cerrada.url != INICIO {
             self.cerradas.push((cerrada.url, cerrada.titulo));
@@ -1438,6 +1627,15 @@ mod motor {
             .unwrap_or(false)
     }
 
+    /// Calla una pagina (la pestana cerrada que aun tapa un instante no debe seguir sonando).
+    pub fn silenciar(wv: &WebView) {
+        if let Ok(w) = wv.webview().cast::<ICoreWebView2_8>() {
+            unsafe {
+                let _ = w.SetIsMuted(true);
+            }
+        }
+    }
+
     /// Pone una vista justo debajo de otra (sin pasar nunca por delante).
     pub fn poner_debajo(hwnd: HWND, encima: HWND) {
         unsafe {
@@ -1565,26 +1763,12 @@ fn texto_js(s: &str) -> String {
     out
 }
 
-/// Icono sencillo: una "B" negra sobre blanco, dibujada en codigo (sin archivos extra).
+/// Icono de la ventana (barra de titulo, barra de tareas, Alt+Tab): la B del logo, en negro
+/// sobre blanco. Son 64x64 pixeles RGBA sacados de logo.png (Windows lo reduce si hace falta).
 fn icono() -> Option<Icon> {
-    const N: u32 = 32;
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let borde = x < 2 || y < 2 || x >= N - 2 || y >= N - 2;
-            let palo = (9..13).contains(&x) && (6..26).contains(&y);
-            let curva = |cy: i32, r: f32| {
-                let dx = x as f32 - 13.0;
-                let dy = y as f32 - cy as f32;
-                let d = (dx * dx + dy * dy).sqrt();
-                x >= 12 && d <= r && d >= r - 4.0
-            };
-            let negro = borde || palo || curva(11, 6.0) || curva(20, 7.0);
-            let v = if negro { 17 } else { 255 };
-            rgba.extend_from_slice(&[v, v, v, 255]);
-        }
-    }
-    Icon::from_rgba(rgba, N, N).ok()
+    const N: u32 = 64;
+    const RGBA: &[u8] = include_bytes!("../assets/icono.rgba");
+    Icon::from_rgba(RGBA.to_vec(), N, N).ok()
 }
 
 mod bloqueador {

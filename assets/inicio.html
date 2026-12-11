@@ -28,7 +28,7 @@
         justify-content: center;
         padding: 0 20px 12vh;
       }
-      img {
+      main > img {
         width: 340px;
         max-width: 80vw;
         height: auto;
@@ -72,6 +72,92 @@
       input:focus {
         border-color: #111;
       }
+      /* Accesos directos: los sitios que mas visitas. El hueco esta reservado desde el
+         principio para que el buscador no salte cuando llegan. */
+      #accesos {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        max-width: 660px;
+        min-height: 96px;
+        margin-top: 28px;
+      }
+      .acceso {
+        position: relative;
+        width: 76px;
+        padding: 8px 2px 6px;
+        border-radius: 12px;
+        text-decoration: none;
+        color: #333;
+        text-align: center;
+        animation: aparecer 0.2s ease-out both;
+      }
+      @keyframes aparecer {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+      }
+      .icono {
+        width: 44px;
+        height: 44px;
+        margin: 0 auto 6px;
+        border-radius: 50%;
+        background: #f1f1ef;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font: 600 18px system-ui, sans-serif;
+        color: #666;
+      }
+      .acceso:hover .icono {
+        background: #e6e6e2;
+      }
+      .icono img {
+        width: 22px;
+        height: 22px;
+        margin: 0;
+      }
+      .nombre {
+        display: block;
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .quitar {
+        position: absolute;
+        top: 2px;
+        right: 4px;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: #888;
+        cursor: pointer;
+        visibility: hidden;
+      }
+      .acceso:hover .quitar {
+        visibility: visible;
+      }
+      .quitar:hover {
+        background: #ddd;
+        color: #111;
+      }
+      .quitar svg {
+        display: block;
+        width: 12px;
+        height: 12px;
+        margin: auto;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linecap: round;
+      }
       footer a {
         color: #999;
       }
@@ -88,7 +174,7 @@
         body {
           background: #1b1b1d;
         }
-        img {
+        main > img {
           filter: invert(1);
           mix-blend-mode: screen;
         }
@@ -109,6 +195,20 @@
         .lupa {
           stroke: #a0a0a0;
         }
+        .acceso {
+          color: #d8d8d6;
+        }
+        .icono {
+          background: #2c2c2f;
+          color: #b0b0b0;
+        }
+        .acceso:hover .icono {
+          background: #38383b;
+        }
+        .quitar:hover {
+          background: #46464a;
+          color: #fff;
+        }
       }
     </style>
   </head>
@@ -124,8 +224,44 @@
           placeholder="Buscar en la web"
         />
       </form>
+      <nav id="accesos" aria-label="Sitios que más visitas"></nav>
     </main>
     <footer><a href="/ajustes">Ajustes</a></footer>
     <script src="/sugerencias.js" defer></script>
+    <script>
+      // Accesos directos a los sitios que mas visitas (los cuenta Berners al navegar).
+      (() => {
+        const nav = document.getElementById("accesos");
+        const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+        const X = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+        function pintar(lista) {
+          nav.innerHTML = lista
+            .map((s) => {
+              const nombre = s.nombre.charAt(0).toUpperCase() + s.nombre.slice(1);
+              return (
+                `<a class="acceso" href="${esc(s.url)}" title="${esc(s.url)}" data-nombre="${esc(s.nombre)}">` +
+                // El icono de la web; si no tiene, la inicial.
+                `<span class="icono"><img src="${esc(s.url)}favicon.ico" alt="" onerror="this.replaceWith(${esc(JSON.stringify(nombre.charAt(0)))})"></span>` +
+                `<span class="nombre">${esc(nombre)}</span>` +
+                `<button class="quitar" type="button" title="Quitar">${X}</button></a>`
+              );
+            })
+            .join("");
+        }
+        function pedir(q) {
+          fetch("/frecuentes" + (q || ""))
+            .then((r) => r.json())
+            .then(pintar)
+            .catch(() => {});
+        }
+        nav.addEventListener("click", (e) => {
+          const b = e.target.closest(".quitar");
+          if (!b) return;
+          e.preventDefault();
+          pedir("?quitar=" + encodeURIComponent(b.closest(".acceso").dataset.nombre));
+        });
+        pedir();
+      })();
+    </script>
   </body>
 </html>

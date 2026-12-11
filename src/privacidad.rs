@@ -65,8 +65,11 @@ pub fn todos() -> Vec<String> {
 }
 
 /// Opcion del motor que pone cada sitio protegido en su propio proceso.
+/// Las paginas de Berners (la barra, la portada, Ajustes) tambien van aparte: todas las webs
+/// comparten un solo proceso, y si una pesada esta cargando, la barra dejaba de responder.
 pub fn argumento_motor() -> String {
-    let lista: Vec<String> = todos().iter().map(|d| format!("https://{d}")).collect();
+    let mut lista: Vec<String> = vec![super::INICIO.trim_end_matches('/').to_string()];
+    lista.extend(todos().iter().map(|d| format!("https://{d}")));
     format!("--isolate-origins={}", lista.join(","))
 }
 

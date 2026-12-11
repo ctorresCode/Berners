@@ -11,7 +11,7 @@ Abre `dist\Berners\berners.exe`. Necesita los dos archivos de esa carpeta, que p
 |---|---|
 | Buscar o ir a una web | Escribe en la barra de arriba o en el buscador de inicio y pulsa Enter |
 | Ir a la barra de direcciones | `Ctrl + L` |
-| Ver todas las pestañas | Botón de los 4 cuadritos (arriba a la derecha) o `Ctrl + Tab`. Dentro, elige con las flechas y entra con `Enter` |
+| Ver todas las pestañas | Botón de los 4 cuadritos (arriba a la derecha) o `Ctrl + Tab`. Dentro, elige con las flechas, entra con `Enter` y cierra la elegida con `Retroceso` (⌫) o `Supr` |
 | Cambiar de pestaña como con Alt + Tab | Pulsa `Alt` y mantenlo: salen las pestañas al momento. Sin soltarlo, elige con las flechas; al soltar `Alt` entras en la elegida |
 | Nueva pestaña / cerrar pestaña | `Ctrl + T` / `Ctrl + W` |
 | Reabrir la pestaña cerrada | `Ctrl + Mayús + T` (recuerda las últimas 25) |
@@ -43,7 +43,7 @@ Abre `dist\Berners\berners.exe`. Necesita los dos archivos de esa carpeta, que p
 
 - Usa WebView2, el motor que ya trae Windows. No carga un navegador completo aparte.
 - Pestañas dormidas: las que no miras liberan memoria al momento, y tras 15 minutos sin usarse se descartan (queda su miniatura y se recargan al volver). Las que suenan (música, vídeos) no se descartan.
-- Usa un único proceso para dibujar las páginas y no tiene servicios en segundo plano: ni sincronización, ni traductor, ni telemetría.
+- Usa un único proceso para dibujar todas las webs y no tiene servicios en segundo plano: ni sincronización, ni traductor, ni telemetría. La barra y las páginas de Berners van en otro aparte, para que una web pesada cargando nunca deje la barra sin responder.
 - No usa la GPU por defecto, lo que ahorra unos 100 MB. A cambio, el procesador trabaja algo más al desplazarte o ver vídeos.
 - Bloquea anuncios y rastreadores, y activa la prevención de rastreo estricta.
 - Al minimizarlo, libera toda la memoria que puede.

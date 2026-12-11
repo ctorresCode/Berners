@@ -5,7 +5,9 @@
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; margin: 0; }
-  html, body { overflow: hidden; background: #f4f4f2; font: 14px system-ui, "Segoe UI", sans-serif; user-select: none; }
+  /* El fondo es el de la vista de pestanas: al abrirla, la barra crece antes de que se pinte
+     la vista y asi no se ve un instante de otro color. (La fila de arriba tiene su propio fondo.) */
+  html, body { overflow: hidden; background: #ececea; font: 14px system-ui, "Segoe UI", sans-serif; user-select: none; }
   #fila { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: #f4f4f2; border-bottom: 1px solid #d8d8d4; }
   button { width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent; color: #222; font-size: 16px; cursor: pointer; }
   button:hover { background: #e2e2de; }
@@ -38,7 +40,6 @@
   .t b, .s b { font-weight: 600; }
   .s { margin-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #777; flex: 1 1 0; min-width: 0; }
   .sitio .s { color: #1a5fb4; }
-  .hist .t { color: #681da8; }
   .x svg.i, .pie button svg.i { width: 14px; height: 14px; }
   .x { flex: none; width: 26px; height: 26px; font-size: 12px; color: #999; visibility: hidden; }
   .it:hover .x, .it.sel .x { visibility: visible; }
@@ -64,9 +65,15 @@
   .tarjeta.sel { outline-color: #111; transform: translateY(-2px); }
   .rejilla:has(.sel) .tarjeta.activa:not(.sel) { outline-color: #c4c4be; }
   .tarjeta.saliendo { opacity: 0; transform: scale(.94); pointer-events: none; transition: opacity .14s, transform .14s; }
-  .mini { aspect-ratio: 16 / 10; background: #f4f4f2 top center / cover no-repeat; display: flex; align-items: center; justify-content: center;
+  /* Misma forma que la pagina (la pone la barra con --aspecto): asi la miniatura crece hasta
+     ser la pagina sin reencuadrarse ni dar un salto al final. */
+  .mini { aspect-ratio: var(--aspecto, 16 / 10); background: #f4f4f2 top center / cover no-repeat; display: flex; align-items: center; justify-content: center;
     font: 600 38px Georgia, "Times New Roman", serif; color: #c4c4be; border-bottom: 1px solid #eee; }
   .pie { display: flex; align-items: center; gap: 6px; padding: 7px 6px 7px 12px; }
+  /* Numero de la pestana (Alt + numero): con aspecto de tecla. */
+  .num { flex: none; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px; border: 1px solid #d6d6d0; border-bottom-width: 2px;
+    font: 600 11px/15px system-ui, sans-serif; color: #666; text-align: center; box-sizing: border-box; }
+  .num:empty { display: none; }
   .tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: #222; }
   .pie button { width: 26px; height: 26px; font-size: 12px; color: #777; flex: none; }
   .pie button:hover { color: #111; background: #e6e6e2; }
@@ -115,7 +122,8 @@
     transition: background-color .3s ease, color .3s ease, border-color .3s ease; }
 
   @media (prefers-color-scheme: dark) {
-    html, body, #fila { background: #232325; }
+    html, body { background: #18181a; }
+    #fila { background: #232325; }
     #fila { border-bottom-color: #3a3a3d; }
     button { color: #e8e8e6; }
     button:hover { background: #38383b; }
@@ -130,7 +138,6 @@
     .it > svg.i { color: #a0a0a0; }
     .s { color: #a0a0a0; }
     .sitio .s { color: #8ab4f8; }
-    .hist .t { color: #c58af9; }
     .x { color: #8a8a8a; } .x:hover { color: #fff; background: #46464a; }
     body.vista #tabs { background: #ececea; color: #111; }
     #vista { background: #18181a; }
@@ -142,6 +149,7 @@
     .rejilla:has(.sel) .tarjeta.activa:not(.sel) { outline-color: #55555a; }
     .mini { background-color: #232325; color: #55555a; border-bottom-color: #3a3a3d; }
     .tt { color: #e8e8e6; }
+    .num { border-color: #4a4a4e; color: #a8a8a8; }
     .pie button { color: #a0a0a0; } .pie button:hover { color: #fff; background: #46464a; }
     .nueva { background: transparent; border-color: #4a4a4e; color: #b0b0b0; }
     .nueva:hover { background: #232325; }
@@ -393,8 +401,12 @@
     const mismas = enVista && lista.length === pestanas.length && lista.every((p, i) => p.id === pestanas[i].id);
     const entrando = !enVista;
     pestanas = lista; enVista = true; document.body.classList.add('vista');
+    medirAspecto();
     if (entrando) {
       document.querySelectorAll('.zoom').forEach(z => z.remove());
+      // Cada vez que se abre, la elegida vuelve a ser la actual (si no, al soltar Alt se
+      // entraba en la que se eligio con las flechas la vez anterior).
+      vista.querySelectorAll('.tarjeta.sel').forEach(t => t.classList.remove('sel'));
       vista.classList.add('entra');
       setTimeout(() => vista.classList.remove('entra'), 260);
     }
@@ -411,6 +423,14 @@
       pintarVista();
     }
   }
+  // Forma de la pagina (ancho / alto bajo la barra) para que las miniaturas tengan la misma.
+  // Solo con la vista abierta: el resto del tiempo la barra mide 40 px de alto.
+  function medirAspecto() {
+    if (innerHeight < 200) return;
+    const a = Math.max(1, Math.min(3, innerWidth / (innerHeight - 40)));
+    document.documentElement.style.setProperty('--aspecto', a.toFixed(3));
+  }
+  addEventListener('resize', () => { if (enVista) medirAspecto(); });
   function contar() {
     const n = vista.querySelectorAll('.tarjeta[data-id]:not(.saliendo)').length;
     const cab = vista.querySelector('.cab span');
@@ -418,6 +438,9 @@
   }
   function ocultarPestanas() {
     enVista = false;
+    // Una "Nueva pestana" a medias ya no tiene que entrar (si no, su red de seguridad
+    // cerraria la vista la proxima vez que se abra).
+    if (nueva) { clearTimeout(nueva.red); nueva = null; }
     document.body.classList.remove('vista');
     document.querySelectorAll('.zoom').forEach(z => z.remove());
   }
@@ -426,8 +449,9 @@
   // pone la pestana de verdad en ese mismo sitio (msg = 'tab:ID' o 'salir').
   function crecer(t, msg) {
     if (document.querySelector('.zoom')) return;
-    const mini = t && t.querySelector('.mini');
-    if (!mini) return send(msg);
+    // La tarjeta "Nueva pestana" no tiene miniatura: crece ella entera (con el color de la portada).
+    const mini = t && (t.querySelector('.mini') || (t.dataset.nueva ? t : null));
+    if (!mini) return typeof msg === 'function' ? msg() : send(msg);
     const r = mini.getBoundingClientRect();
     const z = document.createElement('div');
     z.className = 'zoom';
@@ -438,7 +462,8 @@
       { left: '0px', top: '40px', width: innerWidth + 'px', height: (innerHeight - 40) + 'px', borderRadius: '0px' },
     ], { duration: 220, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'forwards' });
     let hecho = false;
-    const terminar = () => { if (!hecho) { hecho = true; send(msg); } };
+    // msg: el mensaje para Berners, o una funcion a llamar al terminar (la "Nueva pestana").
+    const terminar = () => { if (!hecho) { hecho = true; typeof msg === 'function' ? msg() : send(msg); } };
     anim.onfinish = terminar;
     // Red de seguridad (PC muy cargado o la pestana ya no existe): se cambia igual
     // y la miniatura no se queda tapando la vista.
@@ -474,45 +499,82 @@
         const letra = esc((p.titulo.trim()[0] || 'B').toUpperCase());
         return `<div class="tarjeta${p.activa ? ' activa' : ''}" data-id="${p.id}">` +
           `<div class="mini"${m ? ` style="background-image:url(${m})"` : ''}>${m ? '' : letra}</div>` +
-          `<div class="pie"><span class="tt" title="${esc(p.url)}">${esc(p.titulo)}</span>` +
+          `<div class="pie"><span class="num" title="Alt + número"></span><span class="tt" title="${esc(p.url)}">${esc(p.titulo)}</span>` +
           `<button class="cerrar" title="Cerrar pestaña"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div></div>`;
       }).join('') +
       `<div class="tarjeta nueva" data-nueva="1"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Nueva pestaña</div></div>`;
+    numerar();
+  }
+
+  // Numero de cada tarjeta para Alt + numero: 1..8 las primeras y 9 la ultima (las del medio, sin numero).
+  function numerar() {
+    const tarjetas = tarjetasVista();
+    tarjetas.forEach((t, i) => {
+      const n = i < 8 ? i + 1 : i === tarjetas.length - 1 ? 9 : '';
+      t.querySelector('.num').textContent = n;
+    });
   }
 
   vista.addEventListener('click', e => {
     if (e.target.closest('.privada-btn')) return send('privada');
     const t = e.target.closest('.tarjeta');
     if (!t) return;
-    if (t.dataset.nueva) return send('nueva');
-    if (e.target.closest('.cerrar')) {
-      // La tarjeta se va al momento (con un pequeno fundido); Berners cierra la pestana detras.
-      const id = +t.dataset.id;
-      t.classList.add('saliendo');
-      pestanas = pestanas.filter(p => p.id !== id);
-      miniaturas.delete(id);
-      contar();
-      // Donde estaban las demas tarjetas antes de quitar esta...
-      const antes = new Map([...vista.querySelectorAll('.tarjeta')].filter(x => x !== t).map(x => [x, x.getBoundingClientRect()]));
-      setTimeout(() => {
-        t.remove();
-        // ...y desde ahi se deslizan a su nuevo sitio en vez de saltar.
-        for (const [x, r] of antes) {
-          const n = x.getBoundingClientRect();
-          const dx = r.left - n.left, dy = r.top - n.top;
-          if (dx || dy) x.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
-            { duration: 220, easing: 'cubic-bezier(.2, .8, .2, 1)' });
-        }
-      }, 140);
-      return send('cerrar:' + id);
+    if (t.dataset.nueva) {
+      // A la vez: la tarjeta empieza a crecer YA y Berners crea la pestana detras (avisa con
+      // nuevaLista() cuando esta dibujada). Se entra cuando terminan las dos cosas.
+      if (nueva) return;
+      nueva = { animada: false, lista: false, red: setTimeout(forzarNueva, 2000) };
+      t.classList.add('sel');
+      send('nueva');
+      crecer(t, () => { if (nueva) { nueva.animada = true; entrarNueva(); } });
+      return;
     }
+    if (e.target.closest('.cerrar')) return cerrarTarjeta(t);
     crecer(t, 'tab:' + t.dataset.id);
   });
+
+  // Cierra la pestana de una tarjeta (la X o la tecla Supr). La tarjeta se va al momento
+  // (con un pequeno fundido) y Berners cierra la pestana detras.
+  function cerrarTarjeta(t) {
+    const id = +t.dataset.id;
+    t.classList.add('saliendo');
+    numerar();
+    pestanas = pestanas.filter(p => p.id !== id);
+    miniaturas.delete(id);
+    contar();
+    // Donde estaban las demas tarjetas antes de quitar esta...
+    const antes = new Map([...vista.querySelectorAll('.tarjeta')].filter(x => x !== t).map(x => [x, x.getBoundingClientRect()]));
+    setTimeout(() => {
+      t.remove();
+      // ...y desde ahi se deslizan a su nuevo sitio en vez de saltar.
+      for (const [x, r] of antes) {
+        const n = x.getBoundingClientRect();
+        const dx = r.left - n.left, dy = r.top - n.top;
+        if (dx || dy) x.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+          { duration: 220, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+      }
+    }, 140);
+    send('cerrar:' + id);
+  }
+
+  // Retroceso o Supr: cierra la pestana elegida (o la actual) y la seleccion pasa a la de al lado,
+  // asi se pueden ir cerrando varias seguidas.
+  function cerrarSel() {
+    const tarjetas = tarjetasVista();
+    if (!tarjetas.length || document.querySelector('.zoom')) return;
+    const i = indiceSel(tarjetas);
+    const vecina = tarjetas[i + 1] || tarjetas[i - 1];
+    cerrarTarjeta(tarjetas[i]);
+    if (vecina) tarjetasVista().forEach(x => x.classList.toggle('sel', x === vecina));
+  }
+
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && actual && document.activeElement !== u) return responder(null);
     if (e.key === 'Escape' && enVista && document.activeElement !== u) volver();
     if (enVista && document.activeElement !== u) {
       if (e.key === 'Enter') { e.preventDefault(); entrarSel(); }
+      // Retroceso (la tecla de borrar al escribir) o Supr: cierra la elegida.
+      else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); cerrarSel(); }
       else if (moverSel(e.key)) e.preventDefault();
     }
   });
@@ -542,6 +604,27 @@
     if (!t || t.classList.contains('activa')) return volver();
     crecer(t, 'tab:' + t.dataset.id);
   }
+  // "Nueva pestana": la tarjeta crece mientras Berners prepara la pestana detras.
+  // Se entra (mensaje "salir") cuando han terminado las dos cosas.
+  let nueva = null;
+  function nuevaLista() {
+    if (!nueva) return;
+    nueva.lista = true;
+    entrarNueva();
+  }
+  function entrarNueva() {
+    if (!nueva || !nueva.animada || !nueva.lista) return;
+    clearTimeout(nueva.red);
+    nueva = null;
+    send('salir');
+  }
+  // Red de seguridad (2 s): si algo no llega (PC muy cargado), se entra igual.
+  function forzarNueva() {
+    if (!nueva) return;
+    nueva.animada = nueva.lista = true;
+    entrarNueva();
+  }
+
   // Al soltar Alt: si ya se esta entrando en una pestana (Alt+numero), no se hace nada mas.
   function soltarAlt() { if (!document.querySelector('.zoom')) entrarSel(); }
   // Alt+numero: la tarjeta de esa pestana crece hasta la pagina, como al hacer clic.
