@@ -512,10 +512,10 @@ impl Navegador {
                 // La pestana que acabas de dejar ya tiene su miniatura: ahora se esconde y duerme.
                 // Si la nueva aun se esta preparando, la vieja sigue a la vista hasta entonces.
                 let tapando = self.por_revelar.as_ref().is_some_and(|r| r.anterior == Some(id));
-                if let Some(i) = self.indice(id) {
-                    if i != self.activa && !tapando {
-                        self.dormir(i);
-                    }
+                if let Some(i) = self.indice(id)
+                    && i != self.activa && !tapando
+                {
+                    self.dormir(i);
                 }
             }
             Evento::Atajo(a) => match a {
@@ -570,10 +570,10 @@ impl Navegador {
                 }
                 Atajo::Detener => {
                     let p = &self.pestanas[self.activa];
-                    if p.cargando {
-                        if let Some(vista) = p.vista.as_ref() {
-                            motor::detener(vista);
-                        }
+                    if p.cargando
+                        && let Some(vista) = p.vista.as_ref()
+                    {
+                        motor::detener(vista);
                     }
                 }
             },
@@ -638,10 +638,10 @@ impl Navegador {
                 "no" => Some(false),
                 _ => None,
             };
-            if let Some((origen, tipo)) = motor::responder_permiso(n, decision.unwrap_or(false)) {
-                if let Some(permitir) = decision {
-                    privacidad::guardar_permiso(&origen, &tipo, permitir);
-                }
+            if let Some((origen, tipo)) = motor::responder_permiso(n, decision.unwrap_or(false))
+                && let Some(permitir) = decision
+            {
+                privacidad::guardar_permiso(&origen, &tipo, permitir);
             }
             return;
         }
@@ -751,26 +751,26 @@ impl Navegador {
         let mut a_medias = None;
         if let Some(r) = self.por_revelar.take() {
             a_medias = Some(r.id);
-            if let Some(j) = r.anterior.and_then(|a| self.indice(a)) {
-                if j != i {
-                    self.dormir(j);
-                }
+            if let Some(j) = r.anterior.and_then(|a| self.indice(a))
+                && j != i
+            {
+                self.dormir(j);
             }
         }
 
         // La que se estaba viendo (si sigue a la vista, tapa mientras la nueva se prepara).
         let mut anterior_visible = None;
-        if anterior != i {
-            if let Some(vista) = self.pestanas.get(anterior).and_then(|p| p.vista.as_ref()) {
-                let id = self.pestanas[anterior].id;
-                if self.pestanas[anterior].oculta_desde.is_none() && a_medias != Some(id) {
-                    anterior_visible = Some(id);
-                }
-                let proxy = self.proxy.clone();
-                motor::capturar(vista, move |datos| {
-                    let _ = proxy.send_event(Evento::Miniatura(id, datos));
-                });
+        if anterior != i
+            && let Some(vista) = self.pestanas.get(anterior).and_then(|p| p.vista.as_ref())
+        {
+            let id = self.pestanas[anterior].id;
+            if self.pestanas[anterior].oculta_desde.is_none() && a_medias != Some(id) {
+                anterior_visible = Some(id);
             }
+            let proxy = self.proxy.clone();
+            motor::capturar(vista, move |datos| {
+                let _ = proxy.send_event(Evento::Miniatura(id, datos));
+            });
         }
 
         let id = self.pestanas[i].id;
@@ -900,10 +900,10 @@ impl Navegador {
             let _ = vista.focus();
         }
         // La que tapaba ya no hace falta: a dormir (o, si era la cerrada, fuera).
-        if let Some(j) = r.anterior.and_then(|a| self.indice(a)) {
-            if j != self.activa {
-                self.dormir(j);
-            }
+        if let Some(j) = r.anterior.and_then(|a| self.indice(a))
+            && j != self.activa
+        {
+            self.dormir(j);
         }
     }
 
@@ -928,11 +928,11 @@ impl Navegador {
         // se prepara: asi no aparece de golpe ni con un fotograma viejo.
         // (Solo si de verdad se veia: una que aun se preparaba oculta no tapa nada.)
         let preparandose = self.por_revelar.as_ref().is_some_and(|r| r.id == cerrada.id);
-        if i == self.activa && !self.en_vista && !preparandose {
-            if let Some(vista) = cerrada.vista.take() {
-                motor::silenciar(&vista);
-                self.tapa_cerrada = Some(vista);
-            }
+        if i == self.activa && !self.en_vista && !preparandose
+            && let Some(vista) = cerrada.vista.take()
+        {
+            motor::silenciar(&vista);
+            self.tapa_cerrada = Some(vista);
         }
         // Se recuerda para Ctrl+Shift+T (la portada vacia no hace falta recuperarla).
         if cerrada.url != INICIO {
@@ -1572,10 +1572,13 @@ mod motor {
         }
     }
 
+    /// Lo que se hace con la foto cuando esta lista. Se guarda compartido y se llama una sola
+    /// vez (lo saca el primero que llega: la foto o el error).
+    type AlCapturar = Rc<RefCell<Option<Box<dyn FnOnce(Option<Vec<u8>>)>>>>;
+
     /// Hace una foto (JPEG) de la pagina para la vista de pestanas.
     pub fn capturar(wv: &WebView, listo: impl FnOnce(Option<Vec<u8>>) + 'static) {
-        let listo: Rc<RefCell<Option<Box<dyn FnOnce(Option<Vec<u8>>)>>>> =
-            Rc::new(RefCell::new(Some(Box::new(listo))));
+        let listo: AlCapturar = Rc::new(RefCell::new(Some(Box::new(listo))));
         let avisar = {
             let listo = listo.clone();
             move |datos| {
@@ -1785,14 +1788,13 @@ mod bloqueador {
         let env = wv.environment();
         unsafe {
             // Prevencion de rastreo estricta que trae el propio motor.
-            if let Ok(c13) = core.cast::<ICoreWebView2_13>() {
-                if let Ok(perfil) = c13.Profile() {
-                    if let Ok(p3) = perfil.cast::<ICoreWebView2Profile3>() {
-                        let _ = p3.SetPreferredTrackingPreventionLevel(
-                            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
-                        );
-                    }
-                }
+            if let Ok(c13) = core.cast::<ICoreWebView2_13>()
+                && let Ok(perfil) = c13.Profile()
+                && let Ok(p3) = perfil.cast::<ICoreWebView2Profile3>()
+            {
+                let _ = p3.SetPreferredTrackingPreventionLevel(
+                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+                );
             }
 
             // Solo las peticiones a estos dominios pasan por nuestro codigo:

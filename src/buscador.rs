@@ -129,10 +129,10 @@ pub fn servir(req: Request<Vec<u8>>, r: RequestAsyncResponder) {
                         privacidad::borrar_permisos();
                     }
                     let (sitios, cache) = (marcado("sitios"), marcado("cache"));
-                    if sitios || cache {
-                        if let Some(f) = BORRAR_DATOS.get().and_then(|m| m.lock().ok()) {
-                            f(sitios, cache);
-                        }
+                    if (sitios || cache)
+                        && let Some(f) = BORRAR_DATOS.get().and_then(|m| m.lock().ok())
+                    {
+                        f(sitios, cache);
                     }
                     if !(marcado("historial") || marcado("permisos") || sitios || cache) {
                         "Marca primero lo que quieres borrar."
@@ -302,10 +302,10 @@ fn memoria_cache() -> &'static Mutex<Vec<(String, std::time::Instant, String)>> 
 fn cache_leer(q: &str, pagina: u32) -> Option<String> {
     let clave = clave_cache(q, pagina);
     let vida = Duration::from_secs(CACHE_HORAS * 3600);
-    if let Some((_, cuando, cuerpo)) = memoria_cache().lock().ok()?.iter().find(|(c, _, _)| *c == clave) {
-        if cuando.elapsed() < vida {
-            return Some(cuerpo.clone());
-        }
+    if let Some((_, cuando, cuerpo)) = memoria_cache().lock().ok()?.iter().find(|(c, _, _)| *c == clave)
+        && cuando.elapsed() < vida
+    {
+        return Some(cuerpo.clone());
     }
     if privacidad::privada() {
         return None;
@@ -786,11 +786,11 @@ pub fn titular_visita(url: &str, titulo: &str) {
     }
     let url = sin_fragmento(url);
     let mut sitios = leer_sitios();
-    if let Some(s) = sitios.iter_mut().find(|s| s.url == url) {
-        if s.titulo != titulo {
-            s.titulo = titulo.to_string();
-            escribir_sitios(&sitios);
-        }
+    if let Some(s) = sitios.iter_mut().find(|s| s.url == url)
+        && s.titulo != titulo
+    {
+        s.titulo = titulo.to_string();
+        escribir_sitios(&sitios);
     }
 }
 
@@ -846,7 +846,7 @@ fn frecuentes() -> String {
             None => grupos.push((nombre, s.visitas, s.visitas, origen)),
         }
     }
-    grupos.sort_by(|a, b| b.1.cmp(&a.1));
+    grupos.sort_by_key(|g| std::cmp::Reverse(g.1));
     let lista: Vec<Value> = grupos
         .into_iter()
         .take(MAX_FRECUENTES)
@@ -978,10 +978,10 @@ fn archivo_clave() -> PathBuf {
 }
 
 fn leer_clave() -> Option<String> {
-    if let Ok(c) = std::env::var("BRAVE_SEARCH_API_KEY") {
-        if !c.trim().is_empty() {
-            return Some(c.trim().to_string());
-        }
+    if let Ok(c) = std::env::var("BRAVE_SEARCH_API_KEY")
+        && !c.trim().is_empty()
+    {
+        return Some(c.trim().to_string());
     }
     std::fs::read_to_string(archivo_clave())
         .ok()
