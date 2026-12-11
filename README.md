@@ -11,9 +11,15 @@ Abre `dist\Berners\berners.exe`. Necesita los dos archivos de esa carpeta, que p
 |---|---|
 | Buscar o ir a una web | Escribe en la barra de arriba o en el buscador de inicio y pulsa Enter |
 | Ir a la barra de direcciones | `Ctrl + L` |
-| Ver todas las pestañas | Botón de los 4 cuadritos (arriba a la derecha) o `Ctrl + Tab` |
+| Ver todas las pestañas | Botón de los 4 cuadritos (arriba a la derecha) o `Ctrl + Tab`. Dentro, elige con las flechas y entra con `Enter` |
+| Cambiar de pestaña como con Alt + Tab | Pulsa `Alt` y mantenlo: salen las pestañas al momento. Sin soltarlo, elige con las flechas; al soltar `Alt` entras en la elegida |
 | Nueva pestaña / cerrar pestaña | `Ctrl + T` / `Ctrl + W` |
-| Atrás / Adelante | Botones o `Alt + ←` / `Alt + →` |
+| Reabrir la pestaña cerrada | `Ctrl + Mayús + T` (recuerda las últimas 25) |
+| Ir a una pestaña | `Alt + 1` … `Alt + 8`; `Alt + 9` va a la última |
+| Pestaña siguiente / anterior | `Ctrl + AvPág` / `Ctrl + RePág` |
+| Detener la carga | `Esc` |
+| Buscar en la página | `Ctrl + F` |
+| Atrás / Adelante | Botones de la barra o los botones laterales del ratón |
 | Recargar | Botón o `F5` |
 | Zoom | `Ctrl + rueda del ratón` o `Ctrl + +` / `Ctrl + -` |
 | Recuperar las pestañas | Automático: al abrir Berners vuelven las de la última vez (aunque se haya cerrado de golpe). Se guardan en `%LOCALAPPDATA%\Berners\sesion.txt` |

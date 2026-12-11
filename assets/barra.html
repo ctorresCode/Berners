@@ -60,6 +60,9 @@
   .tarjeta { background: #fff; border-radius: 12px; overflow: hidden; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.14); outline: 2px solid transparent; outline-offset: 2px; transition: transform .12s, box-shadow .12s, background-color .3s ease, outline-color .3s ease; }
   .tarjeta:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,.14); }
   .tarjeta.activa { outline-color: #111; }
+  /* Elegida con las flechas: se marca ella y la actual queda en gris. */
+  .tarjeta.sel { outline-color: #111; transform: translateY(-2px); }
+  .rejilla:has(.sel) .tarjeta.activa:not(.sel) { outline-color: #c4c4be; }
   .tarjeta.saliendo { opacity: 0; transform: scale(.94); pointer-events: none; transition: opacity .14s, transform .14s; }
   .mini { aspect-ratio: 16 / 10; background: #f4f4f2 top center / cover no-repeat; display: flex; align-items: center; justify-content: center;
     font: 600 38px Georgia, "Times New Roman", serif; color: #c4c4be; border-bottom: 1px solid #eee; }
@@ -135,6 +138,8 @@
     .tarjeta { background: #2c2c2f; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
     .tarjeta:hover { box-shadow: 0 6px 16px rgba(0,0,0,.5); }
     .tarjeta.activa { outline-color: #ececea; }
+    .tarjeta.sel { outline-color: #ececea; }
+    .rejilla:has(.sel) .tarjeta.activa:not(.sel) { outline-color: #55555a; }
     .mini { background-color: #232325; color: #55555a; border-bottom-color: #3a3a3d; }
     .tt { color: #e8e8e6; }
     .pie button { color: #a0a0a0; } .pie button:hover { color: #fff; background: #46464a; }
@@ -506,7 +511,45 @@
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && actual && document.activeElement !== u) return responder(null);
     if (e.key === 'Escape' && enVista && document.activeElement !== u) volver();
+    if (enVista && document.activeElement !== u) {
+      if (e.key === 'Enter') { e.preventDefault(); entrarSel(); }
+      else if (moverSel(e.key)) e.preventDefault();
+    }
   });
+
+  // En la vista de pestanas: las flechas mueven la seleccion (tambien manteniendo Alt).
+  function tarjetasVista() { return [...vista.querySelectorAll('.tarjeta:not(.nueva):not(.saliendo)')]; }
+  function indiceSel(tarjetas) {
+    const i = tarjetas.findIndex(t => t.classList.contains('sel'));
+    return i >= 0 ? i : Math.max(0, tarjetas.findIndex(t => t.classList.contains('activa')));
+  }
+  function moverSel(tecla) {
+    const tarjetas = tarjetasVista();
+    if (!tarjetas.length) return false;
+    // Tarjetas por fila (las que estan a la misma altura que la primera).
+    const fila = tarjetas.filter(t => t.offsetTop === tarjetas[0].offsetTop).length;
+    const paso = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: fila, ArrowUp: -fila }[tecla];
+    if (!paso) return false;
+    const j = Math.min(tarjetas.length - 1, Math.max(0, indiceSel(tarjetas) + paso));
+    tarjetas.forEach(t => t.classList.toggle('sel', t === tarjetas[j]));
+    tarjetas[j].scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+  // Enter, o soltar Alt: se entra en la elegida (si no se eligio otra, se vuelve a la actual).
+  function entrarSel() {
+    const tarjetas = tarjetasVista();
+    const t = tarjetas[indiceSel(tarjetas)];
+    if (!t || t.classList.contains('activa')) return volver();
+    crecer(t, 'tab:' + t.dataset.id);
+  }
+  // Al soltar Alt: si ya se esta entrando en una pestana (Alt+numero), no se hace nada mas.
+  function soltarAlt() { if (!document.querySelector('.zoom')) entrarSel(); }
+  // Alt+numero: la tarjeta de esa pestana crece hasta la pagina, como al hacer clic.
+  function entrarEn(id) {
+    const t = vista.querySelector(`.tarjeta[data-id="${id}"]`);
+    tarjetasVista().forEach(x => x.classList.toggle('sel', x === t));
+    if (t) crecer(t, 'tab:' + id); else send('tab:' + id);
+  }
 
   // --- Ventanita bajo la barra: permisos que piden las webs y avisos de Berners ---
   const panel = document.getElementById('panel');

@@ -92,7 +92,23 @@ enum Atajo {
     Pestanas,
     /// Ctrl+Shift+N
     Privada,
+    /// Ctrl+Shift+T
+    Reabrir,
+    /// Alt+1..8 (la pestana N) y Alt+9 (la ultima)
+    Ir(usize),
+    /// Ctrl+AvPag / Ctrl+RePag: la siguiente (+1) o la anterior (-1)
+    Mover(i32),
+    /// Esc: para la carga (si la pagina esta cargando)
+    Detener,
+    /// Se pulso Alt (solo): se abre la vista de pestanas (numero de pulsacion).
+    MantenerAlt(u64),
+    /// Con Alt pulsado y la vista abierta: flecha para elegir pestana.
+    Flecha(&'static str),
+    /// Se solto Alt con la vista abierta por Alt: se entra en la pestana elegida.
+    SoltarAlt,
 }
+/// Cuantas pestanas cerradas se recuerdan para Ctrl+Shift+T.
+const MAX_CERRADAS: usize = 25;
 
 enum Evento {
     Url(u32, String),
@@ -187,6 +203,8 @@ struct Navegador {
     /// Ya habia otra ventana de Berners abierta: esta no recupera ni guarda pestanas
     /// (si no, las dos se pisarian el archivo de la sesion).
     sin_sesion: bool,
+    /// Pestanas cerradas (direccion, titulo), la ultima al final: Ctrl+Shift+T las reabre.
+    cerradas: Vec<(String, String)>,
 }
 
 fn main() {
@@ -273,6 +291,7 @@ fn main() {
         tema: leer_tema(),
         privada,
         sin_sesion: privada || !primera,
+        cerradas: Vec::new(),
     };
     {
         // Ajustes (que sirve el buscador) pide borrar cookies o cache: lo hace el motor.
@@ -465,6 +484,52 @@ impl Navegador {
                 Atajo::Cerrar => self.cerrar_pestana(self.activa),
                 Atajo::Pestanas => self.alternar_vista(),
                 Atajo::Privada => self.abrir_privada(),
+                Atajo::Reabrir => self.reabrir(),
+                Atajo::Ir(n) => {
+                    let total = self.pestanas.len();
+                    // Alt+9 siempre va a la ultima.
+                    let i = if n == 9 { total - 1 } else { n - 1 };
+                    if i < total {
+                        if self.en_vista {
+                            // Con la vista abierta (mantienes Alt): la tarjeta crece hasta la
+                            // pagina, igual que al hacer clic en ella.
+                            let id = self.pestanas[i].id;
+                            let _ = self.barra.evaluate_script(&format!("entrarEn({id})"));
+                        } else {
+                            self.ir_a(i);
+                        }
+                    }
+                }
+                Atajo::Mover(paso) => {
+                    let total = self.pestanas.len() as i32;
+                    let i = (self.activa as i32 + paso).rem_euclid(total) as usize;
+                    self.ir_a(i);
+                }
+                Atajo::MantenerAlt(n) => {
+                    // Si entretanto se solto Alt o se pulso otra tecla, ya no vale.
+                    if motor::alt_sigue(n) && !self.en_vista {
+                        self.abrir_vista();
+                        motor::vista_por_alt(true);
+                    }
+                }
+                Atajo::Flecha(tecla) => {
+                    if self.en_vista {
+                        let _ = self.barra.evaluate_script(&format!("moverSel('{tecla}')"));
+                    }
+                }
+                Atajo::SoltarAlt => {
+                    if self.en_vista {
+                        let _ = self.barra.evaluate_script("soltarAlt()");
+                    }
+                }
+                Atajo::Detener => {
+                    let p = &self.pestanas[self.activa];
+                    if p.cargando {
+                        if let Some(vista) = p.vista.as_ref() {
+                            motor::detener(vista);
+                        }
+                    }
+                }
             },
             Evento::Barra(msg) => self.mensaje_barra(&msg),
             Evento::Permiso(n, origen, tipo) => {
@@ -679,7 +744,14 @@ impl Navegador {
         if i >= self.pestanas.len() {
             return;
         }
-        self.pestanas.remove(i); // al soltar el WebView se libera su memoria
+        let cerrada = self.pestanas.remove(i); // al soltar el WebView se libera su memoria
+        // Se recuerda para Ctrl+Shift+T (la portada vacia no hace falta recuperarla).
+        if cerrada.url != INICIO {
+            self.cerradas.push((cerrada.url, cerrada.titulo));
+            if self.cerradas.len() > MAX_CERRADAS {
+                self.cerradas.remove(0);
+            }
+        }
         if self.pestanas.is_empty() {
             self.activa = 0;
             self.nueva_pestana(INICIO);
@@ -694,6 +766,26 @@ impl Navegador {
         if self.en_vista {
             self.enviar_vista();
         }
+    }
+
+    /// Ctrl+Shift+T: vuelve a abrir la ultima pestana cerrada.
+    fn reabrir(&mut self) {
+        let Some((url, titulo)) = self.cerradas.pop() else { return };
+        self.cerrar_vista();
+        self.nueva_pestana(&url);
+        // El titulo se ve enseguida en la barra, antes de que la pagina termine de cargar.
+        let i = self.pestanas.len() - 1;
+        self.pestanas[i].titulo = titulo;
+        self.mostrar_estado();
+    }
+
+    /// Salta a la pestana i desde el teclado (cierra la vista de pestanas si estaba abierta).
+    fn ir_a(&mut self, i: usize) {
+        self.cerrar_vista();
+        if i != self.activa {
+            self.activar(i);
+        }
+        self.enfocar_pagina();
     }
 
     /// Cada minuto: las pestanas que llevan mucho sin mirarse se descartan (salvo si suenan).
@@ -740,6 +832,7 @@ impl Navegador {
             return;
         }
         self.en_vista = false;
+        motor::vista_por_alt(false);
         self.poner_titulo();
         let _ = self.barra.evaluate_script("ocultarPestanas()");
         self.colocar_barra();
@@ -919,7 +1012,12 @@ fn medidas(ventana: &Window) -> (Rect, Rect) {
 mod motor {
     //! Funciones de WebView2 que wry no trae: atajos de teclado, miniaturas y audio.
     use super::{Atajo, Evento, privacidad};
-    use std::{cell::RefCell, collections::HashMap, rc::Rc};
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        rc::Rc,
+        sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    };
     use tao::event_loop::EventLoopProxy;
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
@@ -930,35 +1028,120 @@ mod motor {
         Foundation::{HGLOBAL, HWND},
         System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal},
         UI::{
-            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT},
+            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
             WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos},
         },
     };
     use windows::core::{BOOL, Interface, PWSTR};
     use wry::{WebView, WebViewExtWindows};
 
-    /// Ctrl+L, Ctrl+T, Ctrl+W y Ctrl+Tab. Los atiende el motor, asi ninguna web puede imitarlos.
+    // Estado de Alt, compartido por todas las vistas: al abrirse la vista de pestanas el foco
+    // pasa a la barra, asi que Alt se pulsa en una pagina y se suelta en otra.
+    /// Cuenta las pulsaciones de Alt; cualquier otra tecla o soltar Alt la cambia (cancela la espera).
+    static PULSACION_ALT: AtomicU64 = AtomicU64::new(0);
+    /// Alt esta pulsado sin ninguna otra tecla.
+    static SOLO_ALT: AtomicBool = AtomicBool::new(false);
+    /// La vista de pestanas la abrio mantener Alt: al soltarlo se entra en la elegida.
+    static POR_ALT: AtomicBool = AtomicBool::new(false);
+
+    /// Sigue siendo la misma pulsacion de Alt (no se solto ni se pulso otra tecla).
+    pub fn alt_sigue(n: u64) -> bool {
+        PULSACION_ALT.load(Ordering::SeqCst) == n && SOLO_ALT.load(Ordering::SeqCst)
+    }
+
+    pub fn vista_por_alt(si: bool) {
+        POR_ALT.store(si, Ordering::SeqCst);
+    }
+
+    /// Atajos de teclado: Ctrl+L, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+T, Alt+1..9,
+    /// Ctrl+AvPag/RePag, Esc y mantener Alt. Los atiende el motor, asi ninguna web puede imitarlos.
     pub fn atajos(wv: &WebView, proxy: EventLoopProxy<Evento>) {
         let mut token = 0i64;
         let manejador = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut tipo = COREWEBVIEW2_KEY_EVENT_KIND::default();
             unsafe { args.KeyEventKind(&mut tipo)? };
+            let mut tecla = 0u32;
+            unsafe { args.VirtualKey(&mut tecla)? };
+            let baja = tipo == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || tipo == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+            let sube = tipo == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP || tipo == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP;
+
+            // Alt (VK_MENU). AltGr manda Ctrl+Alt: ese no cuenta (sirve para escribir @, #...).
+            if tecla == 0x12 {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                if baja {
+                    let mut estado = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    unsafe { args.PhysicalKeyStatus(&mut estado)? };
+                    if !estado.WasKeyDown.as_bool() && !ctrl {
+                        // Al pulsar Alt sale la vista de pestanas al momento.
+                        let n = PULSACION_ALT.fetch_add(1, Ordering::SeqCst) + 1;
+                        SOLO_ALT.store(true, Ordering::SeqCst);
+                        unsafe { args.SetHandled(true)? };
+                        let _ = proxy.send_event(Evento::Atajo(Atajo::MantenerAlt(n)));
+                    }
+                } else if sube {
+                    PULSACION_ALT.fetch_add(1, Ordering::SeqCst);
+                    let solo = SOLO_ALT.swap(false, Ordering::SeqCst);
+                    if POR_ALT.swap(false, Ordering::SeqCst) {
+                        unsafe { args.SetHandled(true)? };
+                        let _ = proxy.send_event(Evento::Atajo(Atajo::SoltarAlt));
+                    } else if solo {
+                        // Sin esto Windows activaria el menu de la ventana (y la siguiente tecla se perderia).
+                        unsafe { args.SetHandled(true)? };
+                    }
+                }
+                return Ok(());
+            }
+            if baja {
+                // Alt+1..8 va a esa pestana y Alt+9 a la ultima (AltGr, que es Ctrl+Alt, no cuenta).
+                let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                if alt && !ctrl && (0x31..=0x39).contains(&tecla) {
+                    SOLO_ALT.store(false, Ordering::SeqCst);
+                    PULSACION_ALT.fetch_add(1, Ordering::SeqCst);
+                    unsafe { args.SetHandled(true)? };
+                    let _ = proxy.send_event(Evento::Atajo(Atajo::Ir((tecla - 0x30) as usize)));
+                    return Ok(());
+                }
+                // Con la vista abierta por Alt, las flechas eligen pestana (y no van atras/adelante).
+                if POR_ALT.load(Ordering::SeqCst) {
+                    let flecha = match tecla {
+                        0x25 => Some("ArrowLeft"),
+                        0x26 => Some("ArrowUp"),
+                        0x27 => Some("ArrowRight"),
+                        0x28 => Some("ArrowDown"),
+                        _ => None,
+                    };
+                    if let Some(f) = flecha {
+                        unsafe { args.SetHandled(true)? };
+                        let _ = proxy.send_event(Evento::Atajo(Atajo::Flecha(f)));
+                        return Ok(());
+                    }
+                }
+                // Otra tecla con Alt (Alt+flecha = atras/adelante...): ya no es "mantener Alt".
+                SOLO_ALT.store(false, Ordering::SeqCst);
+                PULSACION_ALT.fetch_add(1, Ordering::SeqCst);
+            }
             if tipo != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
                 return Ok(());
             }
             if unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0 {
+                // Esc para la carga, pero la pagina tambien lo recibe (para cerrar sus menus).
+                if tecla == 0x1B {
+                    let _ = proxy.send_event(Evento::Atajo(Atajo::Detener));
+                }
                 return Ok(());
             }
-            let mut tecla = 0u32;
-            unsafe { args.VirtualKey(&mut tecla)? };
             let mayus = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             let atajo = match tecla {
                 0x4E if mayus => Atajo::Privada, // Shift+N
+                0x54 if mayus => Atajo::Reabrir, // Shift+T
                 0x4C => Atajo::Barra,    // L
                 0x54 => Atajo::Nueva,    // T
                 0x57 => Atajo::Cerrar,   // W
                 0x09 => Atajo::Pestanas, // Tab
+                0x22 => Atajo::Mover(1),  // AvPag
+                0x21 => Atajo::Mover(-1), // RePag
                 _ => return Ok(()),
             };
             unsafe { args.SetHandled(true)? };
